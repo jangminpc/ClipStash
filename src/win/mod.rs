@@ -987,8 +987,64 @@ impl App {
         self.finish_paste(action == Action::CopyOnly, None);
     }
 
+    /// 이미지가 섞인 여러 항목을 체크한 순서대로 하나씩 붙여넣습니다.
+    /// (클립보드에는 이미지가 한 장만 들어가므로, 넣고 → Ctrl+V → 다음 것 순서로)
+    pub fn paste_sequence(&mut self, ids: &[u64], target: HWND, plain: bool) -> bool {
+        use clipstash::history::PasteSegment;
+        let segs = self.history.paste_segments(ids, &self.config.merge_separator);
+        if segs.is_empty() || target.is_null() || unsafe { IsWindow(target) } == 0 || !paste::focus(target) {
+            return false;
+        }
+        let shift_insert = util::process_name_of_window(target).map(|p| self.config.uses_shift_insert(&p)).unwrap_or(false);
+        let n = segs.len();
+        for (i, seg) in segs.into_iter().enumerate() {
+            let ok = match &seg {
+                PasteSegment::Text(t) => clip::write(self.main, &self.formats, clip::Payload::Text { text: t, html: None }),
+                PasteSegment::Image(id) => self.write_item(*id, plain),
+            };
+            if !ok {
+                self.balloon("붙여넣기를 마치지 못했습니다", "클립보드를 다른 프로그램이 쓰고 있습니다. 잠시 뒤 다시 해 보세요.", true);
+                return false;
+            }
+            paste::send_paste(shift_insert, None);
+            if i + 1 < n {
+                // 받는 프로그램이 클립보드를 다 읽을 때까지 기다린 뒤 다음 것을 넣습니다.
+                let wait = if matches!(seg, PasteSegment::Image(_)) { 450 } else { 200 };
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+                if unsafe { GetForegroundWindow() } != target && !paste::focus(target) {
+                    return false;
+                }
+            }
+        }
+        let now = util::now_unix();
+        for id in ids {
+            self.history.mark_used(*id, now, false);
+        }
+        self.mark_dirty();
+        true
+    }
+
+    fn has_image(&self, ids: &[u64]) -> bool {
+        ids.iter().any(|id| matches!(self.history.get(*id).map(|i| &i.content), Some(ClipContent::Image { .. })))
+    }
+
     /// 여러 항목을 체크한 순서대로 이어 붙여서 한 번에 붙여넣기
     pub fn use_many(&mut self, ids: &[u64], action: Action) {
+        // 이미지가 섞여 있으면 하나씩 차례로 붙여넣기
+        if self.has_image(ids) && matches!(action, Action::Paste | Action::PastePlain) && ids.len() > 1 {
+            let target = self.popup.target;
+            popup::hide(self);
+            if !self.config.paste_after_select || target.is_null() {
+                self.balloon(
+                    "이미지는 여러 장을 한 번에 클립보드에 넣을 수 없습니다",
+                    "붙여넣을 창에서 Alt+C 로 팝업을 열고 다시 해 보세요. 체크한 순서대로 하나씩 붙여넣습니다.",
+                    false,
+                );
+                return;
+            }
+            self.paste_sequence(ids, target, action == Action::PastePlain);
+            return;
+        }
         let Some(mut text) = self.history.merge_text(ids, &self.config.merge_separator) else {
             popup::hide(self);
             self.balloon("붙여넣을 텍스트가 없습니다", "이미지는 여러 개를 한 번에 붙여넣을 수 없습니다.", false);

@@ -1945,7 +1945,11 @@ unsafe fn paint_preview(a: &mut App, dc: HDC, rc: RECT) {
         let merged = a.history.merge_text(&p.marks, &a.config.merge_separator).unwrap_or_default();
         inner.bottom -= info_h;
         draw_text(dc, &merged.chars().take(4000).collect::<String>(), &mut inner, pal.text, font, text_flags);
-        let info = format!("{}개를 체크한 순서대로 이어 붙입니다", p.marks.len());
+        let info = if a.has_image(&p.marks) {
+            format!("{}개를 체크한 순서대로 하나씩 붙여넣습니다(이미지 포함)", p.marks.len())
+        } else {
+            format!("{}개를 체크한 순서대로 이어 붙입니다", p.marks.len())
+        };
         draw_text(dc, &info, &mut info_r, pal.accent, font, DT_SINGLELINE | DT_END_ELLIPSIS);
         return;
     }

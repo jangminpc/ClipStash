@@ -64,6 +64,13 @@ pub struct ClipItem {
     pub tags: Vec<String>,
 }
 
+/// 차례로 붙여넣을 한 조각
+#[derive(Clone, Debug, PartialEq)]
+pub enum PasteSegment {
+    Text(String),
+    Image(u64),
+}
+
 /// 매니저 창 왼쪽의 종류 분류. 한 항목은 정확히 하나의 종류에 들어갑니다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Category {
@@ -511,6 +518,43 @@ impl History {
 
     /// 여러 항목의 텍스트를 **고른(체크한) 순서대로** 이어 붙입니다. 이미지와 없는 항목은 건너뜁니다.
     /// 이미지는 건너뛰고, 파일은 경로로 넣습니다. 붙일 것이 없으면 None.
+    /// 여러 항목을 체크한 순서대로 붙여넣을 조각으로 나눕니다.
+    /// 이어진 글(텍스트·파일 경로)은 구분 글자로 합치고, 이미지는 한 장씩 따로 둡니다.
+    /// 이미지 사이(또는 앞뒤)의 구분 글자도 글 조각으로 넣습니다.
+    pub fn paste_segments(&self, ids: &[u64], separator: &str) -> Vec<PasteSegment> {
+        let mut out: Vec<PasteSegment> = Vec::new();
+        for (n, id) in ids.iter().enumerate() {
+            let Some(item) = self.get(*id) else { continue };
+            let first = n == 0 || out.is_empty();
+            match item.content.as_plain_text() {
+                Some(t) => match out.last_mut() {
+                    Some(PasteSegment::Text(prev)) => {
+                        prev.push_str(separator);
+                        prev.push_str(&t);
+                    }
+                    _ => {
+                        let mut s = String::new();
+                        if !first {
+                            s.push_str(separator);
+                        }
+                        s.push_str(&t);
+                        out.push(PasteSegment::Text(s));
+                    }
+                },
+                None => {
+                    if !first && !separator.is_empty() {
+                        match out.last_mut() {
+                            Some(PasteSegment::Text(prev)) => prev.push_str(separator),
+                            _ => out.push(PasteSegment::Text(separator.to_string())),
+                        }
+                    }
+                    out.push(PasteSegment::Image(*id));
+                }
+            }
+        }
+        out
+    }
+
     pub fn merge_text(&self, ids: &[u64], separator: &str) -> Option<String> {
         let parts: Vec<String> = ids
             .iter()
@@ -731,5 +775,24 @@ mod tests {
         let ts = days_from_civil(2026, 11, 27) * 86_400 + 11 * 3600 + 54 * 60 + 12;
         assert_eq!(format_datetime(ts, 9 * 3600), "2026-11-27 (금) 20:54:12");
         assert_eq!(civil_from_days(days_from_civil(2024, 2, 29)), (2024, 2, 29));
+    }
+
+    #[test]
+    fn paste_segments_with_images() {
+        let mut h = History::new();
+        let a = add_text(&mut h, "가", 0, 100).id;
+        let img = |h: &mut History, n: u8| h.add(ClipContent::Image { file: format!("{}.bmp", n), width: 1, height: 1 }, format!("i{}", n), None, 1, 100).id;
+        let i1 = img(&mut h, 1);
+        let i2 = img(&mut h, 2);
+        let b = add_text(&mut h, "나", 2, 100).id;
+        let c = add_text(&mut h, "다", 3, 100).id;
+        use PasteSegment::*;
+        assert_eq!(h.paste_segments(&[i1, i2], "\n"), vec![Image(i1), Text("\n".into()), Image(i2)]);
+        assert_eq!(
+            h.paste_segments(&[a, i1, b, c, i2], "\n"),
+            vec![Text("가\n".into()), Image(i1), Text("\n나\n다\n".into()), Image(i2)]
+        );
+        assert_eq!(h.paste_segments(&[i1, i2], ""), vec![Image(i1), Image(i2)]);
+        assert_eq!(h.paste_segments(&[a, b], ", "), vec![Text("가, 나".into())]);
     }
 }

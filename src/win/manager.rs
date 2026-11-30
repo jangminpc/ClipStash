@@ -1268,6 +1268,14 @@ fn toggle_check(a: &mut App, id: u64) {
 
 /// 클립보드에 넣기(여러 개면 체크한 순서대로 이어 붙임)
 fn copy_targets(a: &mut App, ids: &[u64]) -> bool {
+    if ids.len() > 1 && a.has_image(ids) {
+        a.balloon(
+            "이미지는 여러 장을 한 번에 복사할 수 없습니다",
+            "붙여넣기 버튼(Enter)을 쓰면 체크한 순서대로 하나씩 붙여넣습니다.",
+            false,
+        );
+        return false;
+    }
     let ok = if ids.len() == 1 {
         a.write_item(ids[0], false)
     } else {
@@ -1310,6 +1318,13 @@ fn do_paste(a: &mut App) {
         return;
     }
     let ids = a.manager.targets();
+    if ids.len() > 1 && a.has_image(&ids) {
+        // 이미지가 섞여 있으면 체크한 순서대로 하나씩
+        if !a.paste_sequence(&ids, target, false) {
+            a.balloon("붙여넣을 창을 찾지 못했습니다", "붙여넣을 창을 한 번 누른 뒤 매니저를 다시 열어 주세요.", false);
+        }
+        return;
+    }
     if ids.is_empty() || !copy_targets(a, &ids) {
         return;
     }
