@@ -1007,7 +1007,12 @@ unsafe fn paint_right(a: &mut App, dc: HDC, g: &Geo) {
     };
     let rows: [(&str, String); 4] = [
         ("프로그램", i.source_app.as_deref().map(app_display_name).unwrap_or("알 수 없음").to_string()),
-        ("복사한 때", format!("{} · {}", format_datetime(i.created, offset), relative_time(now, i.created))),
+        ("복사한 때", {
+            // 초는 빼고 "2026-12-01 (화) 05:31 · 방금"
+            let full = format_datetime(i.created, offset);
+            let short = full.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or(full);
+            format!("{} · {}", short, relative_time(now, i.created))
+        }),
         ("크기", size),
         ("사용", format!("{}번", i.use_count)),
     ];
