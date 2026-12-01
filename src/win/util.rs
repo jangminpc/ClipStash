@@ -168,6 +168,18 @@ pub fn autostart_enabled() -> bool {
     r == ERROR_SUCCESS && from_wide(&buf).eq_ignore_ascii_case(&autostart_command())
 }
 
+/// 자동 실행에 ClipStash 가 등록돼 있는지(경로와 상관없이)
+pub fn autostart_registered() -> bool {
+    let Some(h) = open_run_key(KEY_QUERY_VALUE) else { return false };
+    let name = wide(RUN_VALUE);
+    let r = unsafe {
+        let r = RegQueryValueExW(h, name.as_ptr(), null_mut(), null_mut(), null_mut(), null_mut());
+        RegCloseKey(h);
+        r
+    };
+    r == ERROR_SUCCESS
+}
+
 pub fn set_autostart(enable: bool) -> bool {
     let Some(h) = open_run_key(KEY_SET_VALUE) else { return false };
     let name = wide(RUN_VALUE);

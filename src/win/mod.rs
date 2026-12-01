@@ -300,7 +300,9 @@ pub fn run() {
         // 다른 PC 와 동기화(설정했을 때만): 시작할 때 한 번, 그 뒤 1분마다
         a.sync_pull();
         SetTimer(main, TIMER_SYNC, 60_000, None);
-        manager::screenshot_test(a);
+        if !manager::screenshot_test(a) {
+            a.check_autostart();
+        }
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -513,6 +515,34 @@ impl App {
                 }
             }
             Err(e) => self.balloon("설정 파일 오류 — 이전 설정을 유지합니다", &e, true),
+        }
+    }
+
+    /// 자동 실행: 켜져 있는데 exe 위치가 바뀌었으면 새 위치로 고치고,
+    /// 처음 한 번은 켤지 물어봅니다(데이터 폴더의 표시 파일로 한 번만).
+    fn check_autostart(&mut self) {
+        if util::autostart_registered() {
+            if !util::autostart_enabled() {
+                util::set_autostart(true);
+            }
+            return;
+        }
+        let marker = self.data_dir.join("autostart-asked");
+        if marker.exists() || std::env::var_os("CI").is_some() {
+            return;
+        }
+        let _ = std::fs::write(&marker, b"1");
+        let r = util::message_box(
+            self.main,
+            "Windows 를 켤 때 ClipStash 를 자동으로 실행할까요?\n\n나중에 트레이 메뉴나 설정 창에서 언제든 바꿀 수 있습니다.",
+            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND,
+        );
+        if r == IDYES {
+            if util::set_autostart(true) {
+                self.balloon("자동 실행을 켰습니다", "Windows 를 켜면 ClipStash 가 트레이에서 시작됩니다.", false);
+            } else {
+                self.balloon("자동 실행을 켜지 못했습니다", "레지스트리에 쓸 수 없습니다.", true);
+            }
         }
     }
 

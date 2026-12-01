@@ -1533,6 +1533,7 @@ fn header_more_menu(a: &mut App) {
         (4, "백업 파일에서 가져오기…".into(), false, true),
         (0, String::new(), false, true),
         (5, "빠른 팝업 열기 (Alt+C)".into(), false, true),
+        (6, "Windows 시작 시 자동 실행".into(), util::autostart_enabled(), true),
     ];
     match unsafe { menu_at(a, &items, None) } {
         1 => a.open_config_file(),
@@ -1540,6 +1541,14 @@ fn header_more_menu(a: &mut App) {
         3 => a.export_backup(),
         4 => a.import_backup(),
         5 => super::popup::show(a, a.manager.target, false),
+        6 => {
+            let want = !util::autostart_enabled();
+            if util::set_autostart(want) {
+                a.balloon(if want { "자동 실행을 켰습니다" } else { "자동 실행을 껐습니다" }, "트레이 메뉴와 설정 창에서도 바꿀 수 있습니다.", false);
+            } else {
+                a.balloon("자동 실행 설정을 바꾸지 못했습니다", "레지스트리에 쓸 수 없습니다.", true);
+            }
+        }
         _ => {}
     }
 }
