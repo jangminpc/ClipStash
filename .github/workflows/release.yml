@@ -1,10 +1,15 @@
 name: Release
 
-# v0.2.0 같은 태그를 올리면 Windows 에서 빌드해 GitHub 릴리스에 clipstash.exe 를 올립니다.
+# Cargo.toml 의 version 을 올려서 push 하면(그 버전의 릴리스가 아직 없을 때만)
+# Windows 에서 빌드해 GitHub 릴리스 v<버전> 에 clipstash.exe 를 올립니다.
+# v0.2.0 같은 태그를 직접 올려도 됩니다.
 # 프로그램의 자동 업데이트는 이 릴리스(최신 정식 릴리스)를 확인합니다.
 on:
   push:
+    branches: [main, feature/clipstash-initial]
+    paths: [Cargo.toml, .github/workflows/release.yml]
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -16,29 +21,39 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: 태그와 Cargo.toml 버전이 같은지 확인
+      - name: 버전 확인(이미 릴리스가 있으면 건너뜀)
+        id: ver
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "${{ github.ref_name }}".TrimStart("v")
           $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          if ($tag -ne $ver) { throw "태그($tag)와 Cargo.toml 버전($ver)이 다릅니다" }
+          if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}".TrimStart("v") -ne $ver) { throw "태그와 Cargo.toml 버전($ver)이 다릅니다" }
+          "tag=v$ver" >> $env:GITHUB_OUTPUT
+          gh release view "v$ver" --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) { Write-Host "v$ver 릴리스가 이미 있습니다"; "skip=true" >> $env:GITHUB_OUTPUT } else { "skip=false" >> $env:GITHUB_OUTPUT }
+          $global:LASTEXITCODE = 0
       - name: 테스트
+        if: steps.ver.outputs.skip != 'true'
         run: cargo test --lib
       - name: 릴리스 빌드
+        if: steps.ver.outputs.skip != 'true'
         run: cargo build --release
       - name: 압축 파일 만들기
+        if: steps.ver.outputs.skip != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist\ClipStash | Out-Null
           Copy-Item target\release\clipstash.exe dist\clipstash.exe
           Copy-Item target\release\clipstash.exe dist\ClipStash\clipstash.exe
           Copy-Item README.md dist\ClipStash\README.md
-          Compress-Archive -Path dist\ClipStash -DestinationPath "dist\ClipStash-${{ github.ref_name }}.zip"
+          Compress-Archive -Path dist\ClipStash -DestinationPath "dist\ClipStash-${{ steps.ver.outputs.tag }}.zip"
       - name: GitHub 릴리스에 올리기
+        if: steps.ver.outputs.skip != 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $notes = if (Test-Path RELEASE_NOTES.md) { Get-Content RELEASE_NOTES.md -Raw -Encoding utf8 } else { "ClipStash ${{ github.ref_name }}" }
+          $notes = if (Test-Path RELEASE_NOTES.md) { Get-Content RELEASE_NOTES.md -Raw -Encoding utf8 } else { "ClipStash ${{ steps.ver.outputs.tag }}" }
           $notes | Out-File -Encoding utf8 notes.md
-          gh release create "${{ github.ref_name }}" dist\clipstash.exe "dist\ClipStash-${{ github.ref_name }}.zip" --repo "${{ github.repository }}" --title "ClipStash ${{ github.ref_name }}" --notes-file notes.md
+          gh release create "${{ steps.ver.outputs.tag }}" dist\clipstash.exe "dist\ClipStash-${{ steps.ver.outputs.tag }}.zip" --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "ClipStash ${{ steps.ver.outputs.tag }}" --notes-file notes.md
