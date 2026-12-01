@@ -59,6 +59,8 @@ pub struct Config {
     pub kakao_port: u16,
     pub anthropic_api_key: String,
     pub ai_ocr_model: String,
+    /// 하루 한 번 새 버전을 확인하고 받아 두기(GitHub 릴리스)
+    pub auto_update: bool,
     pub templates: Vec<Template>,
 }
 
@@ -98,6 +100,7 @@ impl Default for Config {
             kakao_port: 8765,
             anthropic_api_key: String::new(),
             ai_ocr_model: crate::ai_ocr::DEFAULT_MODEL.into(),
+            auto_update: true,
             templates: vec![
                 Template {
                     name: "오늘 날짜".into(),
@@ -272,6 +275,10 @@ manager_hotkey = "Ctrl+Alt+V"
 # Ctrl+C 를 빠르게 두 번 눌러도 팝업 열기(한 번 누르면 평소처럼 복사만).
 # 두 번 누르는 사이 허용 시간(밀리초, 예: 400). 0 이면 끔.
 double_copy_ms = 0
+
+# 새 버전이 있는지 하루 한 번 확인하고, 있으면 받아 둔 뒤 다시 시작할지 묻습니다.
+# (트레이 메뉴 → "업데이트 확인" 으로 언제든 직접 확인할 수도 있습니다)
+auto_update = true
 
 # 보관할 기록 개수(고정한 항목은 개수에 포함되지 않고 지워지지도 않습니다)
 max_items = 1000

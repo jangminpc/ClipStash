@@ -1,4 +1,4 @@
-//! 아주 작은 HTTPS POST(WinHTTP). 카카오 API 호출에만 씁니다.
+//! 아주 작은 HTTPS 요청(WinHTTP). 카카오, AI 글자 추출, 업데이트 확인에 씁니다.
 
 use std::ptr::{null, null_mut};
 
@@ -38,6 +38,23 @@ pub fn post_form(host: &str, path: &str, bearer: Option<&str>, body: &str) -> Re
 
 /// 일반 HTTPS POST. `headers` 는 "이름: 값" 줄들, `timeout_ms` 는 응답을 기다릴 최대 시간.
 pub fn post(host: &str, path: &str, headers: &[String], data: &[u8], timeout_ms: i32) -> Result<(u32, String), String> {
+    request("POST", host, path, headers, data, timeout_ms, 4 << 20).map(|(st, b)| (st, String::from_utf8_lossy(&b).into_owned()))
+}
+
+/// HTTPS GET. 다른 https 주소로 넘기면(리디렉션) 따라갑니다. `max_bytes` 보다 길면 실패.
+pub fn get(host: &str, path: &str, headers: &[String], timeout_ms: i32, max_bytes: usize) -> Result<(u32, Vec<u8>), String> {
+    request("GET", host, path, headers, &[], timeout_ms, max_bytes)
+}
+
+fn request(
+    verb: &str,
+    host: &str,
+    path: &str,
+    headers: &[String],
+    data: &[u8],
+    timeout_ms: i32,
+    max_bytes: usize,
+) -> Result<(u32, Vec<u8>), String> {
     unsafe {
         let agent = wide("ClipStash");
         let session = H(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0));
@@ -51,7 +68,7 @@ pub fn post(host: &str, path: &str, headers: &[String], data: &[u8], timeout_ms:
         if conn.0.is_null() {
             return Err(last_error("서버 연결"));
         }
-        let verb = wide("POST");
+        let verb = wide(verb);
         let p = wide(path);
         let req = H(WinHttpOpenRequest(conn.0, verb.as_ptr(), p.as_ptr(), null(), null(), null(), WINHTTP_FLAG_SECURE));
         if req.0.is_null() {
@@ -92,10 +109,10 @@ pub fn post(host: &str, path: &str, headers: &[String], data: &[u8], timeout_ms:
                 break;
             }
             out.extend_from_slice(&buf[..read as usize]);
-            if out.len() > 4 << 20 {
-                break;
+            if out.len() > max_bytes {
+                return Err("응답이 너무 큽니다".into());
             }
         }
-        Ok((status, String::from_utf8_lossy(&out).into_owned()))
+        Ok((status, out))
     }
 }

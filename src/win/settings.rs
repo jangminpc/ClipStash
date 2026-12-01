@@ -49,6 +49,7 @@ const ID_PREVIEW: i32 = 124;
 const ID_DOUBLE_COPY: i32 = 125;
 const ID_IMAGES: i32 = 126;
 const ID_AUTOSTART: i32 = 127;
+const ID_AUTO_UPDATE: i32 = 128;
 const ID_OPEN_FILE: i32 = 131;
 
 const POSITIONS: [(&str, PopupPosition, &str); 3] = [
@@ -114,7 +115,7 @@ pub fn open(a: &mut App) {
         FONT.store(font as isize, Ordering::Relaxed);
 
         let rows = 12;
-        let checks = 7;
+        let checks = 8;
         let row_h = s(30);
         let client_w = s(470);
         let client_h = s(14) + rows * row_h + s(8) + checks * s(26) + s(16) + s(30) + s(14);
@@ -195,7 +196,7 @@ pub fn open(a: &mut App) {
         edit(ID_SYNC, &c.sync_folder, ctl_x, yy, ctl_w, 0);
 
         y += s(8);
-        let checks: [(i32, &str, bool); 7] = [
+        let checks: [(i32, &str, bool); 8] = [
             (ID_PASTE_AFTER, "고르면 바로 붙여넣기 (끄면 복사만)", c.paste_after_select),
             (ID_PLAIN, "기본으로 서식 없이 텍스트만 붙여넣기", c.plain_text_by_default),
             (ID_TO_TOP, "붙여넣은 항목을 목록 맨 위로 올리기", c.move_to_top_on_paste),
@@ -203,6 +204,7 @@ pub fn open(a: &mut App) {
             (ID_DOUBLE_COPY, "Ctrl+C 를 빠르게 두 번 눌러도 팝업 열기", c.double_copy_ms > 0),
             (ID_IMAGES, "이미지도 기록하기", c.capture_images),
             (ID_AUTOSTART, "Windows 시작할 때 자동 실행", util::autostart_enabled()),
+            (ID_AUTO_UPDATE, "새 버전 자동으로 확인하기 (하루 한 번)", c.auto_update),
         ];
         for (id, text, on) in checks {
             let b = child(hwnd, "BUTTON", text, BS_AUTOCHECKBOX as u32 | WS_TABSTOP, label_x, y, client_w - 2 * label_x, s(24), id);
@@ -296,6 +298,7 @@ unsafe fn save(a: &mut App, hwnd: HWND) -> Result<(), String> {
         ("move_to_top_on_paste", Value::Boolean(checked(hwnd, ID_TO_TOP))),
         ("show_preview", Value::Boolean(checked(hwnd, ID_PREVIEW))),
         ("capture_images", Value::Boolean(checked(hwnd, ID_IMAGES))),
+        ("auto_update", Value::Boolean(checked(hwnd, ID_AUTO_UPDATE))),
     ];
     if let Some(sep) = SEPARATORS.get(combo_sel(hwnd, ID_SEPARATOR)) {
         v.push(("merge_separator", Value::String(sep.1.into())));

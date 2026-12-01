@@ -26,14 +26,13 @@ const CLASS: &str = "ClipStashManager";
 const PROMPT_CLASS: &str = "ClipStashPrompt";
 const ID_LIST: i32 = 10;
 const ID_SEARCH: i32 = 11;
-/// 저장 공간 막대의 기준(표시용)
-const STORAGE_CAP_MB: f64 = 1024.0;
 
 const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
 }
 
-const BG: COLORREF = rgb(11, 17, 32);
+const BG: COLORREF = rgb(13, 17, 27);
+const SIDE: COLORREF = rgb(18, 23, 36);
 const PANEL: COLORREF = rgb(17, 25, 44);
 const PANEL2: COLORREF = rgb(24, 35, 60);
 const SEL: COLORREF = rgb(29, 52, 104);
@@ -70,24 +69,16 @@ const IC_TAG: char = '\u{E8EC}';
 const IC_ADD: char = '\u{E710}';
 const IC_SETTINGS: char = '\u{E713}';
 const IC_SEARCH: char = '\u{E721}';
-const IC_FILTER: char = '\u{E71C}';
-const IC_LIST: char = '\u{E8FD}';
 const IC_MORE: char = '\u{E712}';
 const IC_COPY: char = '\u{E8C8}';
 const IC_PASTE: char = '\u{E77F}';
 const IC_DELETE: char = '\u{E74D}';
 const IC_PIN: char = '\u{E718}';
-const IC_HISTORY: char = '\u{E81C}';
 const IC_TEMPLATE: char = '\u{E8F1}';
 const IC_OPEN: char = '\u{E8A7}';
 const IC_SAVE: char = '\u{E74E}';
-const IC_INFO: char = '\u{E946}';
-const IC_CLOCK: char = '\u{E823}';
-const IC_SIZE: char = '\u{E740}';
-const IC_APP: char = '\u{E71D}';
 const IC_CHECK: char = '\u{E73E}';
 const IC_DOWN: char = '\u{E70D}';
-const IC_STORAGE: char = '\u{EDA2}';
 
 #[derive(Clone, PartialEq, Debug, Default)]
 pub enum Side {
@@ -130,7 +121,6 @@ enum Hit {
     Tab(Tab),
     AppFilter,
     Tool(Tool),
-    HeaderFilter,
     HeaderSettings,
     HeaderMore,
     PvOpen,
@@ -166,6 +156,7 @@ pub struct Manager {
     target: HWND,
     storage_bytes: u64,
     panel_brush: HBRUSH,
+    bg_brush: HBRUSH,
 }
 
 impl Default for Manager {
@@ -193,6 +184,7 @@ impl Default for Manager {
             target: null_mut(),
             storage_bytes: 0,
             panel_brush: null_mut(),
+            bg_brush: null_mut(),
         }
     }
 }
@@ -365,11 +357,12 @@ unsafe fn create(a: &mut App) {
     );
     let old = SetWindowLongPtrW(m.search, GWLP_WNDPROC, search_proc as *const () as isize);
     SEARCH_PROC.store(old, Ordering::Relaxed);
-    let cue = wide("클립보드 내역 검색 (키워드, 내용, 앱, 파일명, 태그 …)");
+    let cue = wide("검색 — 내용, 프로그램, 태그, 초성(ㅎㄱ)");
     SendMessageW(m.search, EM_SETCUEBANNER, 1, cue.as_ptr() as LPARAM);
     let theme = wide("DarkMode_Explorer");
     SetWindowTheme(m.list, theme.as_ptr(), null());
     m.panel_brush = CreateSolidBrush(PANEL);
+    m.bg_brush = CreateSolidBrush(BG);
     make_fonts(m);
     layout(m);
 }
@@ -407,7 +400,7 @@ unsafe fn make_fonts(m: &mut Manager) {
     m.icons = mk(11, FW_NORMAL as i32, face);
     m.icons_small = mk(9, FW_NORMAL as i32, face);
     SendMessageW(m.search, WM_SETFONT, m.font as usize, 0);
-    SendMessageW(m.list, LB_SETITEMHEIGHT, 0, m.s(31) as LPARAM);
+    SendMessageW(m.list, LB_SETITEMHEIGHT, 0, m.s(38) as LPARAM);
 }
 
 unsafe fn font_exists(face: &str) -> bool {
@@ -427,7 +420,6 @@ unsafe fn font_exists(face: &str) -> bool {
 
 struct Geo {
     side_w: i32,
-    top_h: i32,
     center: RECT,
     list_panel: RECT,
     right: RECT,
@@ -440,16 +432,16 @@ fn geo(m: &Manager) -> Geo {
     unsafe { GetClientRect(m.hwnd, &mut rc) };
     let dpi = m.dpi;
     let s = move |v: i32| v * dpi / 96;
-    let side_w = s(212);
-    let top_h = s(60);
-    let pad = s(14);
-    let right_w = s(310).min((rc.right - side_w) * 3 / 10);
-    let bottom = RECT { left: side_w + pad, top: rc.bottom - s(62), right: rc.right - pad, bottom: rc.bottom - pad };
-    let right = RECT { left: rc.right - pad - right_w, top: top_h, right: rc.right - pad, bottom: bottom.top - s(10) };
-    let center = RECT { left: side_w + pad, top: top_h, right: right.left - s(12), bottom: bottom.top - s(10) };
-    let list_panel = RECT { left: center.left, top: center.top + s(46), right: center.right, bottom: center.bottom };
-    let search_box = RECT { left: side_w + pad, top: s(12), right: rc.right - pad - s(150), bottom: s(48) };
-    Geo { side_w, top_h, center, list_panel, right, bottom, search_box }
+    let side_w = s(200);
+    let top_h = s(58);
+    let pad = s(16);
+    let right_w = s(320).min((rc.right - side_w) * 3 / 10);
+    let bottom = RECT { left: side_w + pad, top: rc.bottom - s(54), right: rc.right - pad, bottom: rc.bottom - s(8) };
+    let right = RECT { left: rc.right - pad - right_w, top: top_h, right: rc.right - pad, bottom: bottom.top - s(6) };
+    let center = RECT { left: side_w + pad, top: top_h, right: right.left - s(16), bottom: bottom.top - s(6) };
+    let list_panel = RECT { left: center.left, top: center.top + s(37), right: center.right, bottom: center.bottom };
+    let search_box = RECT { left: side_w + pad, top: s(12), right: rc.right - pad - s(86), bottom: s(46) };
+    Geo { side_w, center, list_panel, right, bottom, search_box }
 }
 
 unsafe fn layout(m: &mut Manager) {
@@ -458,7 +450,7 @@ unsafe fn layout(m: &mut Manager) {
     }
     let g = geo(m);
     let lp = g.list_panel;
-    MoveWindow(m.list, lp.left + m.s(4), lp.top + m.s(6), lp.right - lp.left - m.s(8), lp.bottom - lp.top - m.s(12), 1);
+    MoveWindow(m.list, lp.left, lp.top + m.s(4), lp.right - lp.left, lp.bottom - lp.top - m.s(4), 1);
     let sb = g.search_box;
     let eh = m.s(22);
     MoveWindow(m.search, sb.left + m.s(40), (sb.top + sb.bottom - eh) / 2, sb.right - sb.left - m.s(120), eh, 1);
@@ -616,9 +608,6 @@ fn tag_color(tag: &str) -> COLORREF {
     TAG_COLORS[(h % TAG_COLORS.len() as u32) as usize]
 }
 
-fn app_color(app: &str) -> COLORREF {
-    tag_color(app)
-}
 
 fn cat_icon(c: Category) -> char {
     match c {
@@ -730,14 +719,9 @@ unsafe fn paint_sidebar(a: &mut App, dc: HDC, g: &Geo, rc: RECT) {
     let m = &mut a.manager;
     let dpi = m.dpi;
     let s = move |v: i32| v * dpi / 96;
-    // 로고와 이름
-    let logo = RECT { left: s(16), top: s(14), right: s(48), bottom: s(46) };
-    round(dc, &logo, s(10), ACCENT, None);
-    icon(dc, m, IC_PASTE, &logo, TEXT);
-    let tr = RECT { left: s(56), top: s(10), right: g.side_w, bottom: s(50) };
-    line_text(dc, "클립보드 매니저", &tr, TEXT, m.font_title);
+    // 사이드바는 살짝 다른 바탕으로 구분만 합니다.
+    fill(dc, &RECT { left: 0, top: 0, right: g.side_w, bottom: rc.bottom }, SIDE);
 
-    // 분류별 개수
     let mut counts: HashMap<Category, usize> = HashMap::new();
     let mut favs = 0;
     for i in &a.history.items {
@@ -745,74 +729,82 @@ unsafe fn paint_sidebar(a: &mut App, dc: HDC, g: &Geo, rc: RECT) {
         favs += i.favorite as usize;
     }
     let total = a.history.items.len();
-    let mut y = g.top_h + s(4);
-    let row_h = s(36);
-    let x0 = s(8);
+    let row_h = s(34);
+    let x0 = s(10);
     let x1 = g.side_w - s(10);
-    let mut entries: Vec<(Side, char, String, Option<usize>)> = vec![(Side::All, IC_ALL, "전체 내역".into(), Some(total))];
-    for c in Category::ALL {
-        entries.push((Side::Cat(c), cat_icon(c), c.label().into(), Some(*counts.get(&c).unwrap_or(&0))));
-    }
-    for (side, ic, label, count) in entries {
-        side_row(m, dc, &mut y, row_h, x0, x1, &side, ic, &label, count, None);
-    }
-    y += s(6);
-    fill(dc, &RECT { left: s(16), top: y, right: x1 - s(6), bottom: y + 1 }, LINE);
-    y += s(8);
+    let mut y = s(14);
+    side_row(m, dc, &mut y, row_h, x0, x1, &Side::All, IC_ALL, "전체", Some(total), None);
     side_row(m, dc, &mut y, row_h, x0, x1, &Side::Favorites, IC_STAR, "즐겨찾기", Some(favs), Some(STAR));
 
+    // 종류: 항목이 있는 것만
+    y += s(10);
+    caption(m, dc, "종류", x0, &mut y, x1, None);
+    for c in Category::ALL {
+        let n = *counts.get(&c).unwrap_or(&0);
+        let side = Side::Cat(c);
+        if n == 0 && m.side != side {
+            continue;
+        }
+        side_row(m, dc, &mut y, row_h, x0, x1, &side, cat_icon(c), c.label(), Some(n), None);
+    }
+
     // 태그
-    let hr = RECT { left: x0, top: y, right: x1, bottom: y + row_h };
-    icon(dc, m, IC_TAG, &RECT { left: hr.left + s(8), right: hr.left + s(32), ..hr }, MUTED);
-    line_text(dc, "태그", &RECT { left: hr.left + s(40), ..hr }, TEXT, m.font);
-    let plus = RECT { left: x1 - s(30), top: y + s(6), right: x1 - s(6), bottom: y + row_h - s(6) };
-    round(dc, &plus, s(24), PANEL2, None);
-    text(dc, &IC_ADD.to_string(), &plus, TEXT, m.icons_small, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-    m.hits.push((plus, Hit::AddTag));
-    y += row_h;
+    y += s(10);
+    caption(m, dc, "태그", x0, &mut y, x1, Some(Hit::AddTag));
     let tags = a.history.tag_counts();
-    let tag_bottom = rc.bottom - s(150);
+    let bottom_reserved = rc.bottom - s(84);
+    if tags.is_empty() {
+        let r = RECT { left: x0 + s(12), top: y, right: x1, bottom: y + s(26) };
+        line_text(dc, "+ 태그 추가", &r, MUTED, m.font_small);
+        m.hits.push((r, Hit::AddTag));
+    }
     for (t, n) in tags.iter() {
-        if y + s(30) > tag_bottom {
+        if y + row_h > bottom_reserved {
             break;
         }
         let side = Side::Tag(t.clone());
+        let r = RECT { left: x0, top: y, right: x1, bottom: y + row_h - s(2) };
         let active = m.side == side;
-        let w = text_w(dc, t, m.font_small) + s(64);
-        let pill = RECT { left: x0 + s(8), top: y + s(3), right: (x0 + s(8) + w).min(x1), bottom: y + s(27) };
-        round(dc, &pill, s(24), if active { SEL } else { PANEL2 }, if active { Some(ACCENT) } else { None });
-        let dot = RECT { left: pill.left + s(10), top: pill.top + s(9), right: pill.left + s(17), bottom: pill.top + s(16) };
+        side_bg(m, dc, &r, active);
+        let dot = RECT { left: r.left + s(15), top: (r.top + r.bottom) / 2 - s(4), right: r.left + s(23), bottom: (r.top + r.bottom) / 2 + s(4) };
         round(dc, &dot, s(8), tag_color(t), None);
-        line_text(dc, t, &RECT { left: pill.left + s(24), right: pill.right - s(26), ..pill }, TEXT, m.font_small);
-        text(dc, &n.to_string(), &RECT { right: pill.right - s(10), ..pill }, MUTED, m.font_small, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-        m.hits.push((pill, Hit::Side(side)));
-        y += s(30);
+        line_text(dc, t, &RECT { left: r.left + s(38), right: r.right - s(36), ..r }, TEXT, if active { m.font_bold } else { m.font });
+        text(dc, &n.to_string(), &RECT { right: r.right - s(10), ..r }, MUTED, m.font_small, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+        m.hits.push((r, Hit::Side(side)));
+        y += row_h;
     }
-    let add = RECT { left: x0 + s(8), top: y, right: x1, bottom: y + s(28) };
-    line_text(dc, "+  태그 추가", &RECT { left: add.left + s(6), ..add }, MUTED, m.font_small);
-    m.hits.push((add, Hit::AddTag));
 
-    // 설정과 저장 공간
-    let sy = rc.bottom - s(140);
-    fill(dc, &RECT { left: s(16), top: sy, right: x1 - s(6), bottom: sy + 1 }, LINE);
-    let set = RECT { left: x0, top: sy + s(8), right: x1, bottom: sy + s(8) + row_h };
-    icon(dc, m, IC_SETTINGS, &RECT { left: set.left + s(8), right: set.left + s(32), ..set }, MUTED);
-    line_text(dc, "설정", &RECT { left: set.left + s(40), ..set }, TEXT, m.font);
+    // 아래: 설정과 보관 개수
+    let set = RECT { left: x0, top: rc.bottom - s(76), right: x1, bottom: rc.bottom - s(76) + row_h };
+    icon(dc, m, IC_SETTINGS, &RECT { left: set.left + s(8), right: set.left + s(30), ..set }, MUTED);
+    line_text(dc, "설정", &RECT { left: set.left + s(38), ..set }, TEXT, m.font);
     m.hits.push((set, Hit::Settings));
-
-    let by = rc.bottom - s(78);
     let mb = m.storage_bytes as f64 / 1_048_576.0;
-    icon(dc, m, IC_STORAGE, &RECT { left: s(14), top: by, right: s(36), bottom: by + s(22) }, MUTED);
-    line_text(dc, &format!("보관 내역 {}개", total), &RECT { left: s(42), top: by, right: x1, bottom: by + s(22) }, TEXT, m.font_small);
-    let bar = RECT { left: s(16), top: by + s(30), right: x1 - s(6), bottom: by + s(36) };
-    round(dc, &bar, s(6), PANEL2, None);
-    let frac = (mb / STORAGE_CAP_MB).clamp(0.0, 1.0);
-    let fw = ((bar.right - bar.left) as f64 * frac) as i32;
-    if fw > 0 {
-        round(dc, &RECT { right: bar.left + fw.max(s(6)), ..bar }, s(6), ACCENT, None);
+    let info = format!("기록 {}개 · {:.1} MB", total, mb);
+    line_text(dc, &info, &RECT { left: x0 + s(10), top: rc.bottom - s(36), right: x1, bottom: rc.bottom - s(12) }, MUTED, m.font_small);
+}
+
+/// 사이드바 묶음 제목(작은 회색 글자). `add` 가 있으면 오른쪽에 + 단추.
+unsafe fn caption(m: &mut Manager, dc: HDC, label: &str, x0: i32, y: &mut i32, x1: i32, add: Option<Hit>) {
+    let dpi = m.dpi;
+    let s = move |v: i32| v * dpi / 96;
+    let r = RECT { left: x0 + s(10), top: *y, right: x1, bottom: *y + s(24) };
+    line_text(dc, label, &r, MUTED, m.font_small);
+    if let Some(h) = add {
+        let b = RECT { left: x1 - s(28), top: r.top, right: x1 - s(4), bottom: r.bottom };
+        text(dc, &IC_ADD.to_string(), &b, MUTED, m.icons_small, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        m.hits.push((b, h));
     }
-    let info = format!("{:.1} MB / 1 GB ({:.0}%)", mb, frac * 100.0);
-    text(dc, &info, &RECT { left: s(16), top: by + s(40), right: x1 - s(6), bottom: by + s(60) }, MUTED, m.font_small, DT_SINGLELINE | DT_RIGHT | DT_VCENTER);
+    *y += s(26);
+}
+
+unsafe fn side_bg(m: &Manager, dc: HDC, r: &RECT, active: bool) {
+    if active {
+        let dpi = m.dpi;
+        let s = move |v: i32| v * dpi / 96;
+        round(dc, r, s(8), SEL, None);
+        fill(dc, &RECT { left: r.left, top: r.top + s(8), right: r.left + s(3), bottom: r.bottom - s(8) }, ACCENT);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -833,17 +825,11 @@ unsafe fn side_row(
     let s = move |v: i32| v * dpi / 96;
     let r = RECT { left: x0, top: *y, right: x1, bottom: *y + row_h - s(2) };
     let active = m.side == *side;
-    if active {
-        round(dc, &r, s(10), SEL, Some(ACCENT));
-    }
-    icon(dc, m, ic, &RECT { left: r.left + s(8), right: r.left + s(32), ..r }, ic_color.unwrap_or(if active { TEXT } else { MUTED }));
-    line_text(dc, label, &RECT { left: r.left + s(40), right: r.right - s(50), ..r }, TEXT, if active { m.font_bold } else { m.font });
+    side_bg(m, dc, &r, active);
+    icon(dc, m, ic, &RECT { left: r.left + s(8), right: r.left + s(30), ..r }, ic_color.unwrap_or(if active { TEXT } else { MUTED }));
+    line_text(dc, label, &RECT { left: r.left + s(38), right: r.right - s(40), ..r }, TEXT, if active { m.font_bold } else { m.font });
     if let Some(n) = count {
-        let t = n.to_string();
-        let w = text_w(dc, &t, m.font_small) + s(16);
-        let pill = RECT { left: r.right - s(8) - w, top: r.top + s(8), right: r.right - s(8), bottom: r.bottom - s(8) };
-        round(dc, &pill, s(20), if active { ACCENT } else { PANEL2 }, None);
-        text(dc, &t, &pill, TEXT, m.font_small, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        text(dc, &n.to_string(), &RECT { right: r.right - s(10), ..r }, if active { TEXT } else { MUTED }, m.font_small, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
     }
     m.hits.push((r, Hit::Side(side.clone())));
     *y += row_h;
@@ -855,31 +841,18 @@ unsafe fn paint_header(a: &mut App, dc: HDC, g: &Geo, rc: RECT) {
     let s = move |v: i32| v * dpi / 96;
     let sb = g.search_box;
     let focused = GetFocus() == m.search;
-    round(dc, &sb, s(12), PANEL, Some(if focused { ACCENT } else { LINE }));
+    round(dc, &sb, s(10), PANEL, if focused { Some(ACCENT) } else { None });
     icon(dc, m, IC_SEARCH, &RECT { left: sb.left + s(10), right: sb.left + s(36), ..sb }, MUTED);
-    text(dc, "Ctrl + F", &RECT { right: sb.right - s(14), ..sb }, MUTED, m.font_small, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-    // 오른쪽 버튼들
-    let mut x = sb.right + s(10);
-    let bw = s(40);
-    let buttons: [(char, Option<Hit>, bool); 4] = [
-        (IC_FILTER, Some(Hit::HeaderFilter), m.app_filter.is_some()),
-        (IC_LIST, None, true),
-        (IC_SETTINGS, Some(Hit::HeaderSettings), false),
-        (IC_MORE, Some(Hit::HeaderMore), false),
-    ];
-    let _ = rc;
-    for (ic, hit, active) in buttons {
-        let r = RECT { left: x, top: sb.top, right: x + bw - s(4), bottom: sb.bottom };
-        if hit.is_none() {
-            // 목록 보기(지금 보기) 표시
-            round(dc, &r, s(10), ACCENT, None);
-        } else {
-            round(dc, &r, s(10), PANEL, Some(if active { ACCENT } else { LINE }));
-        }
-        icon(dc, m, ic, &r, if active { TEXT } else { MUTED });
-        if let Some(h) = hit {
-            m.hits.push((r, h));
-        }
+    if !focused {
+        text(dc, "Ctrl+F", &RECT { right: sb.right - s(14), ..sb }, MUTED, m.font_small, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+    }
+    // 오른쪽: 설정, 더 보기(테두리 없는 아이콘)
+    let bw = s(38);
+    let mut x = rc.right - s(14) - bw * 2;
+    for (ic, hit) in [(IC_SETTINGS, Hit::HeaderSettings), (IC_MORE, Hit::HeaderMore)] {
+        let r = RECT { left: x, top: sb.top, right: x + bw, bottom: sb.bottom };
+        icon(dc, m, ic, &r, MUTED);
+        m.hits.push((r, hit));
         x += bw;
     }
 }
@@ -889,38 +862,38 @@ unsafe fn paint_center(a: &mut App, dc: HDC, g: &Geo) {
     let dpi = m.dpi;
     let s = move |v: i32| v * dpi / 96;
     let c = g.center;
-    // 탭
-    let mut x = c.left + s(4);
-    let tab_h = s(40);
-    for (tab, ic, label) in [(Tab::History, IC_HISTORY, "기록"), (Tab::Pinned, IC_PIN, "고정"), (Tab::Templates, IC_TEMPLATE, "템플릿")] {
-        let w = text_w(dc, label, m.font_bold) + s(56);
+    // 탭: 글자만, 고른 탭에 밑줄
+    let mut x = c.left + s(2);
+    let tab_h = s(36);
+    for (tab, label) in [(Tab::History, "기록"), (Tab::Pinned, "고정"), (Tab::Templates, "템플릿")] {
+        let w = text_w(dc, label, m.font_bold) + s(24);
         let r = RECT { left: x, top: c.top, right: x + w, bottom: c.top + tab_h };
         let active = m.tab == tab;
-        let col = if active { TEXT } else { MUTED };
-        icon(dc, m, ic, &RECT { left: r.left + s(8), right: r.left + s(30), ..r }, if active { ACCENT_TEXT } else { MUTED });
-        line_text(dc, label, &RECT { left: r.left + s(34), ..r }, col, if active { m.font_bold } else { m.font });
+        text(dc, label, &r, if active { TEXT } else { MUTED }, if active { m.font_bold } else { m.font }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
         if active {
-            round(dc, &RECT { left: r.left + s(6), top: r.bottom - s(3), right: r.right - s(6), bottom: r.bottom }, s(3), ACCENT, None);
+            fill(dc, &RECT { left: r.left + s(8), top: r.bottom - s(2), right: r.right - s(8), bottom: r.bottom }, ACCENT);
         }
         m.hits.push((r, Hit::Tab(tab)));
-        x += w + s(6);
+        x += w + s(4);
     }
-    // 프로그램 필터
+    // 개수와 프로그램 필터
     let label = match &m.app_filter {
         Some(f) => app_display_name(f).to_string(),
         None => "모든 프로그램".into(),
     };
-    let w = text_w(dc, &label, m.font) + s(36);
-    let r = RECT { left: c.right - w - s(4), top: c.top, right: c.right - s(4), bottom: c.top + tab_h };
-    line_text(dc, &label, &RECT { right: r.right - s(22), ..r }, if m.app_filter.is_some() { ACCENT_TEXT } else { TEXT }, m.font);
-    text(dc, &IC_DOWN.to_string(), &RECT { left: r.right - s(18), ..r }, MUTED, m.icons_small, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    let w = text_w(dc, &label, m.font_small) + s(30);
+    let r = RECT { left: c.right - w, top: c.top, right: c.right, bottom: c.top + tab_h };
+    line_text(dc, &label, &RECT { right: r.right - s(18), ..r }, if m.app_filter.is_some() { ACCENT_TEXT } else { MUTED }, m.font_small);
+    text(dc, &IC_DOWN.to_string(), &RECT { left: r.right - s(16), ..r }, MUTED, m.icons_small, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     m.hits.push((r, Hit::AppFilter));
-    // 목록 바탕
-    round(dc, &g.list_panel, s(14), PANEL, Some(LINE));
+    let count = format!("{}개", m.rows.len());
+    let cw = text_w(dc, &count, m.font_small);
+    text(dc, &count, &RECT { left: r.left - cw - s(16), right: r.left - s(12), ..r }, MUTED, m.font_small, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+    fill(dc, &RECT { left: c.left, top: c.top + tab_h, right: c.right, bottom: c.top + tab_h + 1 }, LINE);
     if m.rows.is_empty() {
-        let msg = if !m.query.is_empty() { "검색 결과가 없습니다" } else { "아직 항목이 없습니다" };
+        let msg = if !m.query.is_empty() { "검색 결과가 없습니다" } else { "아직 항목이 없습니다\n아무 글이나 복사(Ctrl+C)해 보세요" };
         let r = RECT { top: g.list_panel.top + s(60), ..g.list_panel };
-        text(dc, msg, &r, MUTED, m.font, DT_CENTER | DT_SINGLELINE);
+        text(dc, msg, &r, MUTED, m.font, DT_CENTER);
     }
 }
 
@@ -928,45 +901,40 @@ unsafe fn paint_right(a: &mut App, dc: HDC, g: &Geo) {
     let dpi = a.manager.dpi;
     let s = move |v: i32| v * dpi / 96;
     let r = g.right;
-    let split = r.top + (r.bottom - r.top) * 62 / 100;
-    let pv = RECT { bottom: split - s(6), ..r };
-    let dt = RECT { top: split + s(6), ..r };
-    round(dc, &pv, s(14), PANEL, Some(LINE));
-    round(dc, &dt, s(14), PANEL, Some(LINE));
+    round(dc, &r, s(12), PANEL, None);
     let cur = a.manager.current();
     let item = match cur {
         Some(RowRef::Clip(id)) => a.history.get(id).cloned(),
         _ => None,
     };
-    // 미리보기 머리
-    let head = RECT { left: pv.left + s(14), top: pv.top + s(8), right: pv.right - s(10), bottom: pv.top + s(44) };
-    let (ic, title) = match (&item, cur) {
-        (Some(i), _) => {
-            let t = match &i.content {
-                ClipContent::Image { width, height, .. } => format!("이미지 ({} × {})", width, height),
-                ClipContent::Files { paths } => format!("파일/폴더 ({}개)", paths.len()),
-                ClipContent::Text { text, .. } => format!("{} ({}자)", i.category().label(), text.chars().count()),
-            };
-            (item_icon(i), t)
-        }
-        (None, Some(RowRef::Template(_))) => (IC_TEMPLATE, "템플릿".to_string()),
-        _ => (IC_INFO, "미리보기".to_string()),
+    // 상세 정보 줄 수에 맞춰 아래쪽 높이를 정합니다.
+    let detail_h = if item.is_some() { s(150) } else { 0 };
+    let pv = RECT { bottom: r.bottom - detail_h, ..r };
+    // 머리: 제목과 열기·복사·저장
+    let head = RECT { left: pv.left + s(16), top: pv.top + s(10), right: pv.right - s(10), bottom: pv.top + s(42) };
+    let title = match (&item, cur) {
+        (Some(i), _) => match &i.content {
+            ClipContent::Image { width, height, .. } => format!("이미지 {} × {}", width, height),
+            ClipContent::Files { paths } => format!("파일 {}개", paths.len()),
+            ClipContent::Text { text, .. } => format!("{} · {}자", i.category().label(), text.chars().count()),
+        },
+        (None, Some(RowRef::Template(_))) => "템플릿".to_string(),
+        _ => "항목을 고르면 여기에 보입니다".to_string(),
     };
     {
         let m = &a.manager;
-        icon(dc, m, ic, &RECT { right: head.left + s(24), ..head }, ACCENT_TEXT);
-        line_text(dc, &title, &RECT { left: head.left + s(30), right: head.right - s(100), ..head }, TEXT, m.font_bold);
+        line_text(dc, &title, &RECT { right: head.right - s(100), ..head }, if item.is_some() { TEXT } else { MUTED }, m.font_bold);
     }
     if item.is_some() {
         let mut x = head.right - s(96);
         for (ic, hit) in [(IC_OPEN, Hit::PvOpen), (IC_COPY, Hit::PvCopy), (IC_SAVE, Hit::PvSave)] {
-            let b = RECT { left: x, top: head.top + s(4), right: x + s(28), bottom: head.bottom - s(4) };
+            let b = RECT { left: x, top: head.top, right: x + s(30), bottom: head.bottom };
             icon(dc, &a.manager, ic, &b, MUTED);
             a.manager.hits.push((b, hit));
             x += s(32);
         }
     }
-    let body = RECT { left: pv.left + s(14), top: head.bottom + s(4), right: pv.right - s(14), bottom: pv.bottom - s(14) };
+    let body = RECT { left: pv.left + s(16), top: head.bottom + s(6), right: pv.right - s(16), bottom: pv.bottom - s(12) };
     match (&item, cur) {
         (Some(i), _) => match &i.content {
             ClipContent::Image { file, .. } => {
@@ -1006,93 +974,72 @@ unsafe fn paint_right(a: &mut App, dc: HDC, g: &Geo) {
                 }
             }
             ClipContent::Files { paths } => {
-                let t: String = paths.iter().take(200).map(|p| format!("• {}\n", p)).collect();
+                let t: String = paths.iter().take(200).map(|p| format!("{}\n", p)).collect();
                 text(dc, &t, &body, TEXT, a.manager.font_small, DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
             }
             ClipContent::Text { text: t, .. } => {
                 let t: String = t.chars().take(4000).collect();
-                text(dc, &t, &body, TEXT, a.manager.font_small, DT_WORDBREAK | DT_EXPANDTABS | DT_EDITCONTROL | DT_END_ELLIPSIS);
+                text(dc, &t, &body, TEXT, a.manager.font, DT_WORDBREAK | DT_EXPANDTABS | DT_EDITCONTROL | DT_END_ELLIPSIS);
             }
         },
         (None, Some(RowRef::Template(idx))) => {
             if let Some(t) = a.config.templates.get(idx) {
-                text(dc, &t.text, &body, TEXT, a.manager.font_small, DT_WORDBREAK | DT_EXPANDTABS | DT_EDITCONTROL);
+                text(dc, &t.text, &body, TEXT, a.manager.font, DT_WORDBREAK | DT_EXPANDTABS | DT_EDITCONTROL);
             }
         }
         _ => {}
     }
 
-    // 상세 정보
-    let m = &mut a.manager;
-    let head = RECT { left: dt.left + s(14), top: dt.top + s(8), right: dt.right - s(10), bottom: dt.top + s(42) };
-    icon(dc, m, IC_INFO, &RECT { right: head.left + s(24), ..head }, ACCENT_TEXT);
-    line_text(dc, "상세 정보", &RECT { left: head.left + s(30), ..head }, TEXT, m.font_bold);
+    // 상세 정보: "이름  값" 몇 줄
     let Some(i) = item else { return };
+    let m = &mut a.manager;
+    let dt = RECT { top: pv.bottom, ..r };
+    fill(dc, &RECT { left: dt.left + s(16), top: dt.top, right: dt.right - s(16), bottom: dt.top + 1 }, LINE);
     let offset = utc_offset();
     let now = util::now_unix();
     let size = match &i.content {
-        ClipContent::Image { width, height, file } => {
+        ClipContent::Image { file, .. } => {
             let kb = std::fs::metadata(storage::image_path(&a.data_dir, file)).map(|m| m.len() / 1024).unwrap_or(0);
-            format!("{} × {} ({} KB)", width, height, kb)
+            format!("{} KB", kb)
         }
         ClipContent::Files { paths } => format!("{}개", paths.len()),
-        ClipContent::Text { text, .. } => format!("{}자 · {}줄", text.chars().count(), text.lines().count().max(1)),
+        ClipContent::Text { text, .. } => format!("{}줄", text.lines().count().max(1)),
     };
-    let rows: [(char, &str, String); 4] = [
-        (IC_SIZE, "크기", size),
-        (IC_APP, "복사한 프로그램", i.source_app.as_deref().map(app_display_name).unwrap_or("알 수 없음").to_string()),
-        (IC_CLOCK, "복사한 시간", format!("{}\n({})", format_datetime(i.created, offset), relative_time(now, i.created))),
-        (IC_PASTE, "사용 횟수", format!("{}번", i.use_count)),
+    let rows: [(&str, String); 4] = [
+        ("프로그램", i.source_app.as_deref().map(app_display_name).unwrap_or("알 수 없음").to_string()),
+        ("복사한 때", format!("{} · {}", format_datetime(i.created, offset), relative_time(now, i.created))),
+        ("크기", size),
+        ("사용", format!("{}번", i.use_count)),
     ];
-    let mut y = head.bottom + s(2);
-    let label_w = if dt.right - dt.left < s(300) { s(92) } else { s(104) };
-    for (ic, label, value) in rows {
-        // 값이 몇 줄로 그려질지 재서 줄 높이를 정합니다.
-        let vw = (dt.right - s(12)) - (dt.left + s(14) + label_w + s(30));
-        let mut calc = RECT { left: 0, top: 0, right: vw.max(s(40)), bottom: 0 };
-        {
-            let mut wv: Vec<u16> = value.encode_utf16().collect();
-            let old = SelectObject(dc, m.font_small as HGDIOBJ);
-            DrawTextW(dc, wv.as_mut_ptr(), wv.len() as i32, &mut calc, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
-            SelectObject(dc, old);
-        }
-        let h = (calc.bottom + s(10)).max(s(26));
-        let r = RECT { left: dt.left + s(14), top: y, right: dt.right - s(12), bottom: y + h };
-        icon(dc, m, ic, &RECT { right: r.left + s(20), bottom: r.top + s(26), ..r }, MUTED);
-        line_text(dc, label, &RECT { left: r.left + s(28), right: r.left + label_w + s(28), bottom: r.top + s(26), ..r }, MUTED, m.font_small);
-        let vr = RECT { left: r.left + label_w + s(30), top: r.top + s(4), ..r };
-        text(dc, &value, &vr, TEXT, m.font_small, DT_WORDBREAK | DT_END_ELLIPSIS);
-        y += h;
-        if y > dt.bottom - s(40) {
+    let label_w = s(72);
+    let mut y = dt.top + s(10);
+    let lh = s(22);
+    for (label, value) in rows {
+        let rr = RECT { left: dt.left + s(16), top: y, right: dt.right - s(14), bottom: y + lh };
+        line_text(dc, label, &RECT { right: rr.left + label_w, ..rr }, MUTED, m.font_small);
+        line_text(dc, &value, &RECT { left: rr.left + label_w, ..rr }, TEXT, m.font_small);
+        y += lh;
+    }
+    // 태그 알약 + 추가
+    let rr = RECT { left: dt.left + s(16), top: y + s(2), right: dt.right - s(14), bottom: y + s(26) };
+    line_text(dc, "태그", &RECT { right: rr.left + label_w, ..rr }, MUTED, m.font_small);
+    let mut x = rr.left + label_w;
+    for t in &i.tags {
+        let w = text_w(dc, t, m.font_small) + s(26);
+        if x + w > rr.right {
             break;
         }
+        let pill = RECT { left: x, top: rr.top + s(1), right: x + w, bottom: rr.bottom - s(1) };
+        round(dc, &pill, s(20), PANEL2, None);
+        round(dc, &RECT { left: pill.left + s(8), top: pill.top + s(8), right: pill.left + s(14), bottom: pill.top + s(14) }, s(6), tag_color(t), None);
+        line_text(dc, t, &RECT { left: pill.left + s(18), ..pill }, TEXT, m.font_small);
+        m.hits.push((pill, Hit::DetailTag(t.clone())));
+        x += w + s(6);
     }
-    // 태그
-    let r = RECT { left: dt.left + s(14), top: y + s(2), right: dt.right - s(12), bottom: y + s(30) };
-    if r.bottom <= dt.bottom - s(4) {
-        fill(dc, &RECT { top: r.top - s(2), bottom: r.top - s(1), ..r }, LINE);
-        icon(dc, m, IC_TAG, &RECT { right: r.left + s(20), ..r }, MUTED);
-        line_text(dc, "태그", &RECT { left: r.left + s(28), right: r.left + label_w, ..r }, MUTED, m.font_small);
-        let mut x = r.left + label_w + s(30);
-        for t in &i.tags {
-            let w = text_w(dc, t, m.font_small) + s(30);
-            if x + w > r.right {
-                break;
-            }
-            let pill = RECT { left: x, top: r.top + s(3), right: x + w, bottom: r.bottom - s(3) };
-            round(dc, &pill, s(22), PANEL2, None);
-            round(dc, &RECT { left: pill.left + s(8), top: pill.top + s(8), right: pill.left + s(14), bottom: pill.top + s(14) }, s(6), tag_color(t), None);
-            line_text(dc, t, &RECT { left: pill.left + s(18), ..pill }, TEXT, m.font_small);
-            m.hits.push((pill, Hit::DetailTag(t.clone())));
-            x += w + s(6);
-        }
-        let w = s(84);
-        if x + w <= r.right {
-            let add = RECT { left: x, top: r.top + s(3), right: x + w, bottom: r.bottom - s(3) };
-            round(dc, &add, s(22), PANEL2, Some(LINE));
-            text(dc, "+ 태그 추가", &add, TEXT, m.font_small, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-            m.hits.push((add, Hit::DetailAddTag));
-        }
+    let add = RECT { left: x, top: rr.top, right: (x + s(70)).min(rr.right), bottom: rr.bottom };
+    if add.right > add.left + s(30) {
+        line_text(dc, "+ 추가", &RECT { left: add.left + s(4), ..add }, ACCENT_TEXT, m.font_small);
+        m.hits.push((add, Hit::DetailAddTag));
     }
 }
 
@@ -1101,59 +1048,62 @@ unsafe fn paint_bottom(a: &mut App, dc: HDC, g: &Geo) {
     let dpi = m.dpi;
     let s = move |v: i32| v * dpi / 96;
     let b = g.bottom;
-    round(dc, &b, s(14), PANEL, Some(LINE));
-    let n = m.targets().len();
-    let cb = RECT { left: b.left + s(16), top: (b.top + b.bottom) / 2 - s(9), right: b.left + s(34), bottom: (b.top + b.bottom) / 2 + s(9) };
-    round(dc, &cb, s(6), if n > 0 { ACCENT } else { PANEL2 }, None);
-    if n > 0 {
-        text(dc, &IC_CHECK.to_string(), &cb, TEXT, m.icons_small, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-    }
-    line_text(dc, &format!("{}개 선택", n), &RECT { left: cb.right + s(10), right: cb.right + s(110), ..b }, TEXT, m.font);
-
-    let buttons: [(Tool, char, &str, COLORREF, COLORREF); 6] = [
-        (Tool::Copy, IC_COPY, "복사 (Ctrl+C)", PANEL2, TEXT),
-        (Tool::Paste, IC_PASTE, "붙여넣기 (Enter)", ACCENT, TEXT),
-        (Tool::Favorite, IC_STAR, "즐겨찾기", PANEL2, TEXT),
-        (Tool::Tag, IC_TAG, "태그", PANEL2, TEXT),
-        (Tool::Delete, IC_DELETE, "삭제", PANEL2, DANGER),
-        (Tool::More, IC_MORE, "", PANEL2, TEXT),
+    let n = m.checks.len();
+    // 왼쪽: 지금 상태를 한 줄로
+    let (msg, col) = if n > 0 {
+        (format!("{}개 체크함 · 체크한 순서대로 붙여넣습니다 · Esc 해제", n), ACCENT_TEXT)
+    } else {
+        ("Enter 붙여넣기 · Space 체크 · Ctrl+F 검색".to_string(), MUTED)
+    };
+    // 오른쪽: 보조 단추(글자만) + 주 단추(붙여넣기)
+    let buttons: [(Tool, char, &str, bool); 6] = [
+        (Tool::Favorite, IC_STAR, "즐겨찾기", false),
+        (Tool::Tag, IC_TAG, "태그", false),
+        (Tool::Delete, IC_DELETE, "삭제", false),
+        (Tool::More, IC_MORE, "", false),
+        (Tool::Copy, IC_COPY, "복사", false),
+        (Tool::Paste, IC_PASTE, if n > 1 { "모두 붙여넣기" } else { "붙여넣기" }, true),
     ];
-    // 자리가 모자라면 단축키 표시를 빼고 짧게
-    let avail = b.right - b.left - s(160);
-    let full: i32 = buttons.iter().map(|(_, _, l, _, _)| if l.is_empty() { s(46) } else { text_w(dc, l, m.font) + s(56) }).sum::<i32>() + s(50);
-    let short = full > avail;
-    let buttons: Vec<(Tool, char, String, COLORREF, COLORREF)> = buttons
-        .into_iter()
-        .map(|(t, ic, l, bg, fg)| (t, ic, if short { l.split(" (").next().unwrap_or(l).to_string() } else { l.to_string() }, bg, fg))
-        .collect();
     let widths: Vec<i32> = buttons
         .iter()
-        .map(|(_, _, l, _, _)| if l.is_empty() { s(46) } else { text_w(dc, l, m.font) + s(if short { 48 } else { 56 }) })
+        .map(|(_, _, l, primary)| if l.is_empty() { s(38) } else { text_w(dc, l, if *primary { m.font_bold } else { m.font }) + s(if *primary { 52 } else { 40 }) })
         .collect();
-    let total: i32 = widths.iter().sum::<i32>() + s(10) * (widths.len() as i32 - 1);
-    let mut x = (b.left + s(150)).max((b.left + b.right - total) / 2);
-    for ((tool, ic, label, bg, fg), w) in buttons.into_iter().zip(widths) {
-        if x + w > b.right - s(8) {
-            break;
-        }
-        let r = RECT { left: x, top: b.top + s(8), right: x + w, bottom: b.bottom - s(8) };
-        round(dc, &r, s(10), bg, if bg == ACCENT { None } else { Some(LINE) });
-        if label.is_empty() {
-            icon(dc, m, ic, &r, fg);
+    let total: i32 = widths.iter().sum::<i32>() + s(6) * (widths.len() as i32 - 1);
+    let mut x = b.right - total;
+    let hint_r = RECT { left: b.left + s(4), top: b.top, right: x - s(16), bottom: b.bottom };
+    if hint_r.right - hint_r.left > s(80) {
+        line_text(dc, &msg, &hint_r, col, m.font_small);
+    }
+    for ((tool, ic, label, primary), w) in buttons.into_iter().zip(widths) {
+        let r = RECT { left: x, top: b.top + s(6), right: x + w, bottom: b.bottom - s(6) };
+        let fg = if primary {
+            TEXT
+        } else if tool == Tool::Delete {
+            DANGER
         } else {
-            icon(dc, m, ic, &RECT { left: r.left + s(10), right: r.left + s(36), ..r }, fg);
-            line_text(dc, &label, &RECT { left: r.left + s(38), ..r }, fg, m.font);
+            TEXT
+        };
+        if primary {
+            round(dc, &r, s(8), ACCENT, None);
+        } else if tool == Tool::Copy {
+            round(dc, &r, s(8), PANEL2, None);
+        }
+        if label.is_empty() {
+            icon(dc, m, ic, &r, MUTED);
+        } else {
+            icon(dc, m, ic, &RECT { left: r.left + s(10), right: r.left + s(32), ..r }, if primary { TEXT } else { MUTED });
+            line_text(dc, label, &RECT { left: r.left + s(34), ..r }, fg, if primary { m.font_bold } else { m.font });
         }
         m.hits.push((r, Hit::Tool(tool)));
-        x += w + s(10);
+        x += w + s(6);
     }
 }
 
-/// 목록 한 줄
+/// 목록 한 줄: [체크] [아이콘/썸네일] 제목 ……… 프로그램 · 시간 [고정] [별]
 unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
     let dc = dis.hDC;
     let rc = dis.rcItem;
-    fill(dc, &rc, PANEL);
+    fill(dc, &rc, BG);
     if dis.itemID == u32::MAX {
         return;
     }
@@ -1164,15 +1114,14 @@ unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
     let selected = dis.itemState & ODS_SELECTED != 0;
     let checked = matches!(row, RowRef::Clip(id) if a.manager.checks.contains(&id));
     if selected {
-        let r = RECT { left: rc.left + s(2), top: rc.top + s(1), right: rc.right - s(2), bottom: rc.bottom - s(1) };
-        round(dc, &r, s(10), SEL, Some(ACCENT));
+        round(dc, &RECT { left: rc.left, top: rc.top + s(1), right: rc.right, bottom: rc.bottom - s(1) }, s(8), SEL, None);
     }
     let cy = (rc.top + rc.bottom) / 2;
-    // 체크 상자
+    // 체크 상자: 체크했거나 고른 줄에서만 진하게, 나머지는 옅은 테두리만
     if let RowRef::Clip(id) = row {
-        let cb = RECT { left: rc.left + s(12), top: cy - s(9), right: rc.left + s(30), bottom: cy + s(9) };
+        let cb = RECT { left: rc.left + s(10), top: cy - s(8), right: rc.left + s(26), bottom: cy + s(8) };
         if checked {
-            round(dc, &cb, s(6), ACCENT, None);
+            round(dc, &cb, s(5), ACCENT, None);
             let order = a.manager.checks.iter().position(|x| *x == id).unwrap_or(0);
             if a.manager.checks.len() > 1 {
                 text(dc, &(order + 1).to_string(), &cb, TEXT, a.manager.font_small, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
@@ -1180,20 +1129,16 @@ unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
                 text(dc, &IC_CHECK.to_string(), &cb, TEXT, a.manager.icons_small, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
             }
         } else {
-            round(dc, &cb, s(6), if selected { SEL } else { PANEL }, Some(MUTED));
+            round(dc, &cb, s(5), if selected { SEL } else { BG }, Some(if selected { MUTED } else { LINE }));
         }
     }
-    // 번호
-    let nr = RECT { left: rc.left + s(36), top: rc.top, right: rc.left + s(66), bottom: rc.bottom };
-    text(dc, &(idx + 1).to_string(), &nr, MUTED, a.manager.font_small, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     let w = rc.right - rc.left;
-    let star_x = rc.right - s(34);
-    let time_r = RECT { left: rc.right - s(110), top: rc.top, right: star_x - s(8), bottom: rc.bottom };
-    let app_w = if w < s(640) { s(118) } else { s(150) };
-    let app_r = RECT { left: time_r.left - s(8) - app_w, top: rc.top, right: time_r.left - s(8), bottom: rc.bottom };
-    let narrow = w < s(430);
-    let thumb_box = RECT { left: rc.left + s(72), top: rc.top + s(3), right: rc.left + s(132), bottom: rc.bottom - s(3) };
-    let title_r = RECT { left: thumb_box.right + s(10), top: rc.top, right: if narrow { time_r.left - s(8) } else { app_r.left - s(10) }, bottom: rc.bottom };
+    let star_x = rc.right - s(32);
+    let narrow = w < s(460);
+    let meta_w = if narrow { s(64) } else { s(190) };
+    let meta_r = RECT { left: star_x - s(26) - meta_w, top: rc.top, right: star_x - s(26), bottom: rc.bottom };
+    let thumb_box = RECT { left: rc.left + s(36), top: rc.top + s(3), right: rc.left + s(80), bottom: rc.bottom - s(3) };
+    let title_r = RECT { left: thumb_box.right + s(10), top: rc.top, right: meta_r.left - s(12), bottom: rc.bottom };
 
     match row {
         RowRef::Template(i) => {
@@ -1201,7 +1146,7 @@ unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
             icon(dc, &a.manager, IC_TEMPLATE, &thumb_box, ACCENT_TEXT);
             line_text(dc, &t.name, &title_r, TEXT, a.manager.font);
             if let Some(gp) = &t.group {
-                line_text(dc, gp, &app_r, MUTED, a.manager.font_small);
+                text(dc, gp, &meta_r, MUTED, a.manager.font_small, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS);
             }
         }
         RowRef::Clip(id) => {
@@ -1224,27 +1169,30 @@ unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
                 icon(dc, m, item_icon(&item), &thumb_box, col);
             }
             let title = match &item.content {
-                ClipContent::Image { width, height, .. } => format!("[이미지] {}×{}", width, height),
+                ClipContent::Image { width, height, .. } => format!("이미지 {}×{}", width, height),
+                ClipContent::Files { paths } if paths.len() == 1 => {
+                    let p = &paths[0];
+                    p.rsplit(['\\', '/']).next().unwrap_or(p).to_string()
+                }
+                ClipContent::Files { paths } => format!("파일 {}개", paths.len()),
                 _ => item.preview(300),
             };
-            let tcol = if is_image || title.starts_with("[파일") { ACCENT_TEXT } else { TEXT };
-            line_text(dc, &title, &title_r, tcol, m.font);
-            if !narrow {
-                if let Some(app) = &item.source_app {
-                    let name = app_display_name(app);
-                    let badge = RECT { left: app_r.left, top: cy - s(9), right: app_r.left + s(18), bottom: cy + s(9) };
-                    round(dc, &badge, s(6), app_color(app), None);
-                    let first: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                    text(dc, &first, &badge, BG, m.font_small, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-                    line_text(dc, name, &RECT { left: badge.right + s(8), ..app_r }, TEXT, m.font_small);
-                }
-            }
-            text(dc, &relative_time(util::now_unix(), item.last_used), &time_r, MUTED, m.font_small, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-            let sr = RECT { left: star_x, top: rc.top, right: rc.right - s(6), bottom: rc.bottom };
-            icon(dc, m, if item.favorite { IC_STAR_FILL } else { IC_STAR }, &sr, if item.favorite { STAR } else { MUTED });
+            line_text(dc, &title, &title_r, TEXT, m.font);
+            let when = relative_time(util::now_unix(), item.last_used);
+            let meta = match (&item.source_app, narrow) {
+                (Some(app), false) => format!("{}  ·  {}", app_display_name(app), when),
+                _ => when,
+            };
+            text(dc, &meta, &meta_r, MUTED, m.font_small, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS);
             if item.pinned {
-                let pr = RECT { left: star_x - s(22), right: star_x, ..sr };
+                let pr = RECT { left: star_x - s(24), top: rc.top, right: star_x - s(2), bottom: rc.bottom };
                 text(dc, &IC_PIN.to_string(), &pr, ACCENT_TEXT, m.icons_small, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+            }
+            let sr = RECT { left: star_x, top: rc.top, right: rc.right - s(6), bottom: rc.bottom };
+            if item.favorite {
+                icon(dc, m, IC_STAR_FILL, &sr, STAR);
+            } else if selected {
+                icon(dc, m, IC_STAR, &sr, MUTED);
             }
         }
     }
@@ -1532,8 +1480,10 @@ fn header_more_menu(a: &mut App) {
         (3, "기록 백업 파일로 내보내기…".into(), false, true),
         (4, "백업 파일에서 가져오기…".into(), false, true),
         (0, String::new(), false, true),
-        (5, "빠른 팝업 열기 (Alt+C)".into(), false, true),
+        (5, format!("빠른 팝업 열기 ({})", a.config.shortcut_label()), false, true),
         (6, "Windows 시작 시 자동 실행".into(), util::autostart_enabled(), true),
+        (0, String::new(), false, true),
+        (7, format!("업데이트 확인 (지금 {})", clipstash::update::CURRENT), false, true),
     ];
     match unsafe { menu_at(a, &items, None) } {
         1 => a.open_config_file(),
@@ -1549,6 +1499,7 @@ fn header_more_menu(a: &mut App) {
                 a.balloon("자동 실행 설정을 바꾸지 못했습니다", "레지스트리에 쓸 수 없습니다.", true);
             }
         }
+        7 => a.check_update(true),
         _ => {}
     }
 }
@@ -1651,7 +1602,7 @@ fn on_hit(a: &mut App, hit: Hit) {
             a.manager.tab = t;
             refresh(a);
         }
-        Hit::AppFilter | Hit::HeaderFilter => app_filter_menu(a),
+        Hit::AppFilter => app_filter_menu(a),
         Hit::HeaderMore => header_more_menu(a),
         Hit::Tool(t) => match t {
             Tool::Copy => do_copy(a),
@@ -1773,7 +1724,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             SetBkColor(dc, PANEL);
             a.manager.panel_brush as LRESULT
         }
-        WM_CTLCOLORLISTBOX => a.manager.panel_brush as LRESULT,
+        WM_CTLCOLORLISTBOX => a.manager.bg_brush as LRESULT,
         WM_COMMAND => {
             let id = (wp & 0xFFFF) as i32;
             let code = ((wp >> 16) & 0xFFFF) as u32;
@@ -1828,7 +1779,25 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
         }
         WM_TIMER if wp == TIMER_SHOT => {
             KillTimer(hwnd, TIMER_SHOT);
-            take_shot(hwnd);
+            take_shot(hwnd, &SHOT_PATH.lock().map(|p| p.clone()).unwrap_or_default());
+            // 빠른 팝업도 찍기(CLIPSTASH_POPUP_SHOT 이 있을 때)
+            match std::env::var("CLIPSTASH_POPUP_SHOT") {
+                Ok(_) => {
+                    let a = app();
+                    ShowWindow(hwnd, SW_HIDE);
+                    super::popup::show(a, null_mut(), false);
+                    SetTimer(hwnd, TIMER_SHOT_POPUP, 1500, None);
+                }
+                Err(_) => PostQuitMessage(0),
+            }
+            0
+        }
+        WM_TIMER if wp == TIMER_SHOT_POPUP => {
+            KillTimer(hwnd, TIMER_SHOT_POPUP);
+            let a = app();
+            if let Ok(path) = std::env::var("CLIPSTASH_POPUP_SHOT") {
+                take_shot(a.popup.hwnd, &path);
+            }
             PostQuitMessage(0);
             0
         }
@@ -1889,7 +1858,7 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 }
             }
             if rc.bottom > rc.top {
-                fill(dc, &rc, PANEL);
+                fill(dc, &rc, BG);
             }
             return 1;
         }
@@ -2024,6 +1993,7 @@ unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 // ── CI 화면 확인용: 예시 기록을 넣고 매니저 창을 그림 파일로 저장 ─────────────
 
 const TIMER_SHOT: usize = 0x5B01;
+const TIMER_SHOT_POPUP: usize = 0x5B02;
 static SHOT_PATH: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// 환경 변수 CLIPSTASH_MANAGER_SHOT=결과.bmp 이면 예시 기록으로 창을 띄우고 찍은 뒤 끝냅니다.
@@ -2085,7 +2055,7 @@ pub fn screenshot_test(a: &mut App) -> bool {
     true
 }
 
-unsafe fn take_shot(hwnd: HWND) {
+unsafe fn take_shot(hwnd: HWND, path: &str) {
     let mut wr: RECT = std::mem::zeroed();
     GetWindowRect(hwnd, &mut wr);
     let (w, h) = (wr.right - wr.left, wr.bottom - wr.top);
@@ -2107,8 +2077,7 @@ unsafe fn take_shot(hwnd: HWND) {
     DeleteObject(bmp_h as HGDIOBJ);
     DeleteDC(mem);
     ReleaseDC(null_mut(), screen);
-    let path = SHOT_PATH.lock().map(|p| p.clone()).unwrap_or_default();
     if let Some(file) = bmp::bgra_to_dib24(w as u32, h as u32, &px).and_then(|d| bmp::dib_to_bmp(&d)) {
-        let _ = std::fs::write(&path, file);
+        let _ = std::fs::write(path, file);
     }
 }

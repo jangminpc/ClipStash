@@ -1,0 +1,44 @@
+name: Release
+
+# v0.2.0 같은 태그를 올리면 Windows 에서 빌드해 GitHub 릴리스에 clipstash.exe 를 올립니다.
+# 프로그램의 자동 업데이트는 이 릴리스(최신 정식 릴리스)를 확인합니다.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: 릴리스 빌드와 올리기
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 태그와 Cargo.toml 버전이 같은지 확인
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($tag -ne $ver) { throw "태그($tag)와 Cargo.toml 버전($ver)이 다릅니다" }
+      - name: 테스트
+        run: cargo test --lib
+      - name: 릴리스 빌드
+        run: cargo build --release
+      - name: 압축 파일 만들기
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\ClipStash | Out-Null
+          Copy-Item target\release\clipstash.exe dist\clipstash.exe
+          Copy-Item target\release\clipstash.exe dist\ClipStash\clipstash.exe
+          Copy-Item README.md dist\ClipStash\README.md
+          Compress-Archive -Path dist\ClipStash -DestinationPath "dist\ClipStash-${{ github.ref_name }}.zip"
+      - name: GitHub 릴리스에 올리기
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = if (Test-Path RELEASE_NOTES.md) { Get-Content RELEASE_NOTES.md -Raw -Encoding utf8 } else { "ClipStash ${{ github.ref_name }}" }
+          $notes | Out-File -Encoding utf8 notes.md
+          gh release create "${{ github.ref_name }}" dist\clipstash.exe "dist\ClipStash-${{ github.ref_name }}.zip" --repo "${{ github.repository }}" --title "ClipStash ${{ github.ref_name }}" --notes-file notes.md

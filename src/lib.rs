@@ -17,3 +17,4 @@ pub mod search;
 pub mod storage;
 pub mod template;
 pub mod transform;
+pub mod update;

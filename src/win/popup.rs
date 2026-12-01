@@ -123,8 +123,6 @@ pub struct Row {
     pub title: String,
     pub meta: String,
     pub pinned: bool,
-    /// 이미지/파일처럼 텍스트가 아닌 항목(강조 색으로 표시)
-    pub special: bool,
 }
 
 pub struct Popup {
@@ -651,7 +649,6 @@ pub fn refresh(a: &mut App) {
                             None => when,
                         },
                         pinned: i.pinned,
-                        special: !matches!(i.content, ClipContent::Text { .. }),
                     }
                 })
                 .collect()
@@ -666,7 +663,6 @@ pub fn refresh(a: &mut App) {
                     title: t.name.clone(),
                     meta: t.group.clone().unwrap_or_default(),
                     pinned: false,
-                    special: false,
                 })
                 .collect()
         }
@@ -1198,7 +1194,7 @@ fn context_menu(a: &mut App, screen: POINT) {
                 add(m, MF_SEPARATOR, 0, "");
                 add(m, MF_STRING, M_DELETE, "삭제\tDel");
             }
-            RowRef::Template(_) => add(m, MF_STRING, M_EDIT_CONFIG, "설정 파일에서 템플릿 편집\tCtrl+E"),
+            RowRef::Template(_) => add(m, MF_STRING, M_EDIT_CONFIG, "설정 파일에서 템플릿 편집"),
         }
         let cmd = TrackPopupMenu(
             m,
@@ -1709,7 +1705,7 @@ unsafe fn paint_chrome_into(a: &mut App, hwnd: HWND, dc: HDC) {
         let msg = match p.tab {
             _ if p.app_filter.is_some() && p.tab != Tab::Templates => "이 프로그램에서 복사한 기록이 없어요\nA 로 다른 프로그램을 고르세요",
             Tab::Pinned => "고정한 항목이 없어요\n기록에서 Ctrl+P 로 고정하세요",
-            Tab::Templates => "템플릿이 없어요\nCtrl+E 로 설정 파일에서 추가하세요",
+            Tab::Templates => "템플릿이 없어요\n기록에서 Ctrl+T 로 저장하세요",
             Tab::History => "아직 기록이 없어요\n아무 글이나 복사(Ctrl+C)해 보세요",
         };
         let mut r = RECT { left: 0, top: p.header_h + p.scale(40), right: rc.right, bottom: rc.bottom - p.footer_h };
@@ -1726,14 +1722,14 @@ unsafe fn paint_chrome_into(a: &mut App, hwnd: HWND, dc: HDC) {
     let (hint, color) = if p.editing.is_some() {
         ("고치는 중  ·  Ctrl+Enter 붙여넣기  ·  Esc 취소".to_string(), pal.accent)
     } else if n > 0 {
-        (format!("{}개 선택됨  ·  Enter 한 번에  ·  Q 순차 붙여넣기  ·  Esc 해제", n), pal.accent)
+        (format!("{}개 체크  ·  Enter 체크한 순서대로 붙여넣기  ·  Esc 해제", n), pal.accent)
     } else if queue_on && p.tab != Tab::Templates {
         (format!("순차 붙여넣기 켜짐 · {}개 남음 · Ctrl+V 마다 하나씩 · Q 끄기", a.queue.len()), pal.accent)
     } else {
         let h = match p.tab {
-            Tab::Templates => "1~9 · Enter 붙여넣기  ·  F2 고쳐서 붙여넣기  ·  Ctrl+E 편집",
-            _ if selected_is_image => "Enter 붙여넣기  ·  V 크게 보기  ·  O 글자 추출  ·  우클릭 메뉴",
-            _ => "1~9 붙여넣기  ·  체크(Space) 순서대로 합치기  ·  T 바꿔서",
+            Tab::Templates => "Enter 붙여넣기  ·  F2 고쳐서  ·  Tab 다음 탭",
+            _ if selected_is_image => "Enter 붙여넣기  ·  V 크게  ·  O 글자 추출  ·  우클릭 더 보기",
+            _ => "클릭·Enter 붙여넣기  ·  Space 체크  ·  T 바꾸기  ·  우클릭 더 보기",
         };
         (h.to_string(), pal.muted)
     };
@@ -1841,7 +1837,10 @@ unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
     };
     if selected {
         let r = RECT { left: rc.left + p.scale(4), top: rc.top + p.scale(1), right: rc.right - p.scale(4), bottom: rc.bottom - p.scale(1) };
-        fill_round(dc, &r, p.scale(10), pal.sel);
+        fill_round(dc, &r, p.scale(8), pal.sel);
+        // 고른 줄은 왼쪽에 진한 막대로 한 번 더 표시
+        let bar = RECT { left: r.left, top: r.top + p.scale(6), right: r.left + p.scale(3), bottom: r.bottom - p.scale(6) };
+        fill(dc, &bar, pal.accent);
     }
     let (check_l, check_r, num_l, content_l) = p.lead_x();
     let cy = (rc.top + rc.bottom) / 2;
@@ -1856,7 +1855,8 @@ unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
             let mut tr = br;
             draw_text(dc, &(order + 1).to_string(), &mut tr, pal.on_accent, p.font_small, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         } else {
-            fill_round(dc, &br, radius, pal.muted);
+            // 체크하지 않은 상자는 옅게(고른 줄에서만 조금 진하게)
+            fill_round(dc, &br, radius, if selected { pal.muted } else { pal.line });
             let t = p.scale(2).max(1);
             let ir = RECT { left: br.left + t, top: br.top + t, right: br.right - t, bottom: br.bottom - t };
             fill_round(dc, &ir, (radius - t).max(1), if selected { pal.sel } else { pal.bg });
@@ -1903,7 +1903,7 @@ unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
 
     // 본문
     let mut tr = RECT { left: x, top: rc.top, right: mr.left - p.scale(10), bottom: rc.bottom };
-    let color = if row.special || mark.is_some() { pal.accent } else { pal.text };
+    let color = if mark.is_some() { pal.accent } else { pal.text };
     draw_text(dc, &row.title, &mut tr, color, p.font, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 

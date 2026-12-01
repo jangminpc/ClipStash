@@ -10,6 +10,7 @@ mod ocr;
 mod paste;
 mod popup;
 mod settings;
+mod update;
 mod util;
 mod worker;
 
@@ -78,6 +79,7 @@ const CMD_KAKAO_OFF: usize = 16;
 const CMD_SYNC_NOW: usize = 17;
 const CMD_SETTINGS: usize = 18;
 const CMD_MANAGER: usize = 19;
+const CMD_UPDATE: usize = 20;
 
 /// 항목을 골랐을 때 할 일
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -120,6 +122,9 @@ pub struct App {
     sync_seen: backup::SyncSeen,
     sync_warned: bool,
     kakao_busy: bool,
+    update_busy: bool,
+    /// 이미 "다시 시작할까요?"를 물어본 버전
+    update_offered: Option<String>,
 }
 
 static APP: AtomicPtr<App> = AtomicPtr::new(null_mut());
@@ -156,6 +161,10 @@ fn self_test() -> bool {
             out(&args[3], match r { Ok(t) => format!("OK\n{}", t), Err(e) => format!("ERR\n{}", e) });
             true
         }
+        Some("--update-test") if args.len() >= 3 => {
+            out(&args[2], match update::probe() { Ok(t) => format!("OK\n{}", t), Err(e) => format!("ERR\n{}", e) });
+            true
+        }
         Some("--net-test") if args.len() >= 3 => {
             let r = net::post_form(clipstash::kakao::AUTH_HOST, clipstash::kakao::TOKEN_PATH, None, "grant_type=refresh_token&client_id=x&refresh_token=x");
             out(&args[2], match r { Ok((st, b)) => format!("HTTP {}\n{}", st, b), Err(e) => format!("ERR\n{}", e) });
@@ -172,13 +181,27 @@ pub fn run() {
     unsafe {
         // 이미 실행 중이면 그쪽 팝업만 띄우고 끝냅니다.
         let mutex_name = wide("Local\\ClipStash.SingleInstance");
-        let _mutex = CreateMutexW(null(), 0, mutex_name.as_ptr());
+        let mut _mutex = CreateMutexW(null(), 0, mutex_name.as_ptr());
+        // 업데이트 뒤 새로 실행된 경우: 옛 프로세스가 끝날 때까지 기다립니다(최대 10초).
+        if update::is_after_update() {
+            let mut tries = 0;
+            while GetLastError() == ERROR_ALREADY_EXISTS && tries < 50 {
+                windows_sys::Win32::Foundation::CloseHandle(_mutex);
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                _mutex = CreateMutexW(null(), 0, mutex_name.as_ptr());
+                tries += 1;
+            }
+        }
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let cls = wide(MAIN_CLASS);
             let other = FindWindowW(cls.as_ptr(), null());
             if !other.is_null() {
                 PostMessageW(other, WM_APP_SHOW, 0, 0);
             }
+            return;
+        }
+        // 지난번에 받아 둔 새 버전이 있으면 바꿔 끼우고 새로 실행합니다.
+        if update::apply_pending_at_start() {
             return;
         }
         // 매니페스트에도 적혀 있지만 혹시 몰라 한 번 더
@@ -268,6 +291,8 @@ pub fn run() {
             sync_seen: Default::default(),
             sync_warned: false,
             kakao_busy: false,
+            update_busy: false,
+            update_offered: None,
         });
         APP.store(Box::into_raw(app_box), Ordering::Relaxed);
 
@@ -302,6 +327,14 @@ pub fn run() {
         SetTimer(main, TIMER_SYNC, 60_000, None);
         if !manager::screenshot_test(a) {
             a.check_autostart();
+            SetTimer(main, update::TIMER_UPDATE, update::FIRST_DELAY_MS, None);
+            if update::is_after_update() {
+                a.balloon(
+                    &format!("ClipStash {} 으로 업데이트했습니다", clipstash::update::CURRENT),
+                    "기록과 설정은 그대로입니다.",
+                    false,
+                );
+            }
         }
 
         let mut msg: MSG = std::mem::zeroed();
@@ -939,6 +972,7 @@ impl App {
                     );
                 }
                 worker::Done::Ocr(Err(e)) => self.balloon("글자 추출 실패", &e, true),
+                worker::Done::Update { result, manual } => self.on_update_done(result, manual),
                 worker::Done::KakaoAuth(r) => {
                     self.kakao_busy = false;
                     match r.and_then(|t| kakao::save_token(&self.data_dir, &t).map_err(|e| e.to_string())) {
@@ -1204,6 +1238,7 @@ impl App {
             add(MF_SEPARATOR, 0, "");
             add(MF_STRING, CMD_CLEAR, "고정하지 않은 기록 모두 지우기…");
             add(MF_SEPARATOR, 0, "");
+            add(MF_STRING, CMD_UPDATE, &format!("업데이트 확인 (지금 {})", clipstash::update::CURRENT));
             add(MF_STRING, CMD_ABOUT, "ClipStash 정보");
             add(MF_STRING, CMD_EXIT, "종료");
             SetMenuDefaultItem(m, CMD_MANAGER as u32, 0);
@@ -1251,6 +1286,7 @@ impl App {
                 }
             }
             CMD_SETTINGS => settings::open(self),
+            CMD_UPDATE => self.check_update(true),
             CMD_MANAGER => manager::open(self),
             CMD_EDIT_CONFIG => self.open_config_file(),
             CMD_RELOAD => self.reload_config(true),
@@ -1346,6 +1382,13 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 WM_CONTEXTMENU => a.show_tray_menu(),
                 _ => {}
             }
+            0
+        }
+        WM_TIMER if wp == update::TIMER_UPDATE => {
+            // 첫 확인 뒤로는 1시간마다 "하루가 지났는지"만 봅니다.
+            KillTimer(hwnd, update::TIMER_UPDATE);
+            SetTimer(hwnd, update::TIMER_UPDATE, update::TICK_MS, None);
+            a.check_update(false);
             0
         }
         WM_TIMER if wp == TIMER_SAVE => {

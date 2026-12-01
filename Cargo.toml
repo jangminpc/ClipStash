@@ -1,6 +1,6 @@
 [package]
 name = "clipstash"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Windows용 가벼운 클립보드 기록 관리자"
 license = "MIT"

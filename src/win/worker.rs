@@ -15,6 +15,8 @@ pub enum Done {
     KakaoAuth(Result<Token, String>),
     /// 카카오톡 보내기 결과(보낸 메시지 수). 토큰이 갱신되었으면 함께 돌려줌
     KakaoSent { result: Result<usize, String>, token: Option<Token>, truncated: bool },
+    /// 업데이트 확인 결과. `manual` 이면 사용자가 직접 확인한 것
+    Update { result: Result<super::update::Outcome, String>, manual: bool },
 }
 
 static DONE: Mutex<Vec<Done>> = Mutex::new(Vec::new());
