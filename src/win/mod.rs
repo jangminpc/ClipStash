@@ -1061,7 +1061,12 @@ impl App {
     /// 여러 항목을 체크한 순서대로 이어 붙여서 한 번에 붙여넣기
     pub fn use_many(&mut self, ids: &[u64], action: Action) {
         // 이미지가 섞여 있으면 하나씩 차례로 붙여넣기
-        if self.has_image(ids) && matches!(action, Action::Paste | Action::PastePlain) && ids.len() > 1 {
+        // 하나만 골랐으면 그냥 그 항목 붙여넣기(이미지 한 장도)
+        if ids.len() == 1 {
+            self.use_clip(ids[0], action);
+            return;
+        }
+        if self.has_image(ids) && matches!(action, Action::Paste | Action::PastePlain) {
             let target = self.popup.target;
             popup::hide(self);
             if !self.config.paste_after_select || target.is_null() {
@@ -1224,7 +1229,7 @@ impl App {
 
     fn run_tray_command(&mut self, cmd: usize) {
         match cmd {
-            CMD_OPEN => popup::show(self, null_mut(), true),
+            CMD_OPEN => popup::show(self, util::paste_target(unsafe { GetForegroundWindow() }), true),
             CMD_CAPTURE => capture::start(self, false),
             CMD_CAPTURE_OCR => capture::start(self, true),
             CMD_QUEUE => self.toggle_queue(),
@@ -1330,7 +1335,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             0
         }
         WM_APP_SHOW => {
-            popup::show(a, null_mut(), true);
+            popup::show(a, util::paste_target(GetForegroundWindow()), true);
             0
         }
         WM_APP_TRAY => {

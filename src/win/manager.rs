@@ -269,8 +269,8 @@ pub fn toggle(a: &mut App) {
 pub fn open(a: &mut App) {
     super::popup::hide(a);
     unsafe {
-        let fg = GetForegroundWindow();
-        if !util::is_own_window(fg) {
+        let fg = util::paste_target(GetForegroundWindow());
+        if !fg.is_null() {
             a.manager.target = fg;
         }
         if a.manager.hwnd.is_null() {
@@ -1243,8 +1243,8 @@ unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
             let sr = RECT { left: star_x, top: rc.top, right: rc.right - s(6), bottom: rc.bottom };
             icon(dc, m, if item.favorite { IC_STAR_FILL } else { IC_STAR }, &sr, if item.favorite { STAR } else { MUTED });
             if item.pinned {
-                let pr = RECT { left: title_r.right - s(18), ..title_r };
-                let _ = pr;
+                let pr = RECT { left: star_x - s(22), right: star_x, ..sr };
+                text(dc, &IC_PIN.to_string(), &pr, ACCENT_TEXT, m.icons_small, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
             }
         }
     }

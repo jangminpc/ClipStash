@@ -100,6 +100,41 @@ pub fn process_name_of_window(hwnd: HWND) -> Option<String> {
     }
 }
 
+/// 작업 표시줄·트레이 같은 창이면, 그 아래에 있는 실제 작업 창을 찾아 붙여넣을 곳으로 씁니다.
+/// (트레이 아이콘을 누르면 앞 창이 작업 표시줄이 되기 때문)
+pub fn paste_target(fg: HWND) -> HWND {
+    unsafe {
+        let usable = |h: HWND| -> bool {
+            if h.is_null() || IsWindowVisible(h) == 0 || is_own_window(h) || IsIconic(h) != 0 {
+                return false;
+            }
+            let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+            if ex & WS_EX_TOOLWINDOW != 0 {
+                return false;
+            }
+            let mut cls = [0u16; 64];
+            let n = GetClassNameW(h, cls.as_mut_ptr(), cls.len() as i32);
+            let c = from_wide(&cls[..n.max(0) as usize]);
+            !matches!(
+                c.as_str(),
+                "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NotifyIconOverflowWindow" | "Progman" | "WorkerW"
+                    | "TopLevelWindowForOverflowXamlIsland" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow"
+            ) && GetWindowTextLengthW(h) > 0
+        };
+        if usable(fg) {
+            return fg;
+        }
+        let mut h = GetTopWindow(null_mut());
+        while !h.is_null() {
+            if usable(h) {
+                return h;
+            }
+            h = GetWindow(h, GW_HWNDNEXT);
+        }
+        null_mut()
+    }
+}
+
 pub fn is_own_window(hwnd: HWND) -> bool {
     if hwnd.is_null() {
         return false;
