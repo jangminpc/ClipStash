@@ -10,6 +10,8 @@ k.GetStdHandle.restype = ctypes.c_void_p
 k.SetConsoleMode(ctypes.c_void_p(k.GetStdHandle(-10)), 0x0200)  # ENABLE_VIRTUAL_TERMINAL_INPUT 만
 k.SetConsoleTitleW(title)
 threading.Timer(60, lambda: os._exit(0)).start()
-with open(log, "ab", buffering=0) as f:
-    while True:
-        f.write(os.read(0, 1024))
+while True:
+    data = os.read(0, 1024)
+    # 점검 스크립트가 읽을 수 있게 매번 닫습니다.
+    with open(log, "ab") as f:
+        f.write(data)
