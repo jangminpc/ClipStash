@@ -7,6 +7,7 @@ use std::ptr::null_mut;
 
 use clipstash::template::LocalTime;
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::*;
@@ -100,33 +101,82 @@ pub fn process_name_of_window(hwnd: HWND) -> Option<String> {
     }
 }
 
+pub fn class_name(hwnd: HWND) -> String {
+    let mut cls = [0u16; 128];
+    let n = unsafe { GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32) };
+    from_wide(&cls[..n.max(0) as usize])
+}
+
+/// 창 안에서 실제로 키를 받는 자식 창(PuTTY 를 품은 SuperPuTTY 처럼 다른 프로그램의 창일 수도 있음)
+pub fn focused_child(top: HWND) -> Option<HWND> {
+    unsafe {
+        let tid = GetWindowThreadProcessId(top, null_mut());
+        let mut gi: GUITHREADINFO = std::mem::zeroed();
+        gi.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+        (GetGUIThreadInfo(tid, &mut gi) != 0 && !gi.hwndFocus.is_null() && gi.hwndFocus != top).then_some(gi.hwndFocus)
+    }
+}
+
+/// 프로세스가 관리자 권한인지. 권한이 모자라 물어볼 수 없으면 `Err`.
+unsafe fn elevated(process: HANDLE) -> Result<bool, ()> {
+    let mut token: HANDLE = null_mut();
+    if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+        return if GetLastError() == ERROR_ACCESS_DENIED { Err(()) } else { Ok(false) };
+    }
+    let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut n = 0u32;
+    let size = std::mem::size_of::<TOKEN_ELEVATION>() as u32;
+    let ok = GetTokenInformation(token, TokenElevation, &mut e as *mut _ as *mut _, size, &mut n);
+    CloseHandle(token);
+    Ok(ok != 0 && e.TokenIsElevated != 0)
+}
+
+/// 관리자 권한 창이라서 우리가 보내는 키를 Windows 가 막는지
+pub fn blocks_our_keys(hwnd: HWND) -> bool {
+    unsafe {
+        if elevated(GetCurrentProcess()) == Ok(true) {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let r = elevated(h);
+        CloseHandle(h);
+        r != Ok(false)
+    }
+}
+
+/// 붙여넣을 수 있는 보통 작업 창인지(작업 표시줄, 바탕 화면, 우리 창 등은 아님)
+pub fn is_paste_window(h: HWND) -> bool {
+    unsafe {
+        if h.is_null() || IsWindowVisible(h) == 0 || is_own_window(h) || IsIconic(h) != 0 {
+            return false;
+        }
+        let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+        if ex & WS_EX_TOOLWINDOW != 0 {
+            return false;
+        }
+        !matches!(
+            class_name(h).as_str(),
+            "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NotifyIconOverflowWindow" | "Progman" | "WorkerW"
+                | "TopLevelWindowForOverflowXamlIsland" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow"
+        ) && GetWindowTextLengthW(h) > 0
+    }
+}
+
 /// 작업 표시줄·트레이 같은 창이면, 그 아래에 있는 실제 작업 창을 찾아 붙여넣을 곳으로 씁니다.
 /// (트레이 아이콘을 누르면 앞 창이 작업 표시줄이 되기 때문)
 pub fn paste_target(fg: HWND) -> HWND {
     unsafe {
-        let usable = |h: HWND| -> bool {
-            if h.is_null() || IsWindowVisible(h) == 0 || is_own_window(h) || IsIconic(h) != 0 {
-                return false;
-            }
-            let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-            if ex & WS_EX_TOOLWINDOW != 0 {
-                return false;
-            }
-            let mut cls = [0u16; 64];
-            let n = GetClassNameW(h, cls.as_mut_ptr(), cls.len() as i32);
-            let c = from_wide(&cls[..n.max(0) as usize]);
-            !matches!(
-                c.as_str(),
-                "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NotifyIconOverflowWindow" | "Progman" | "WorkerW"
-                    | "TopLevelWindowForOverflowXamlIsland" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow"
-            ) && GetWindowTextLengthW(h) > 0
-        };
-        if usable(fg) {
+        if is_paste_window(fg) {
             return fg;
         }
         let mut h = GetTopWindow(null_mut());
         while !h.is_null() {
-            if usable(h) {
+            if is_paste_window(h) {
                 return h;
             }
             h = GetWindow(h, GW_HWNDNEXT);

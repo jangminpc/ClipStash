@@ -315,7 +315,7 @@ unsafe fn save(a: &mut App, hwnd: HWND) -> Result<(), String> {
     let new = set_top_level_values(&old, &v);
     Config::from_toml(&new).map_err(|e| format!("설정을 만들지 못했습니다: {}", e))?;
     if new != old {
-        std::fs::write(&path, new).map_err(|e| format!("설정 파일에 쓰지 못했습니다: {}", e))?;
+        clipstash::storage::write_atomic(&path, new.as_bytes()).map_err(|e| format!("설정 파일에 쓰지 못했습니다: {}", e))?;
     }
 
     let want_auto = checked(hwnd, ID_AUTOSTART);

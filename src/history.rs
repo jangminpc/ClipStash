@@ -2,6 +2,7 @@
 
 use crate::search::Query;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -139,6 +140,11 @@ fn looks_like_html(text: &str) -> bool {
 }
 
 impl ClipItem {
+    /// 사용자가 따로 챙겨 둔 항목(고정·즐겨찾기·태그): 개수 제한이나 "모두 지우기"로 지우지 않습니다.
+    pub fn is_kept(&self) -> bool {
+        self.pinned || self.favorite || !self.tags.is_empty()
+    }
+
     pub fn category(&self) -> Category {
         match &self.content {
             ClipContent::Image { .. } => Category::Image,
@@ -284,6 +290,9 @@ pub struct History {
     /// 지운 항목의 해시(동기화 폴더의 다른 PC 기록이 다시 살려내지 않도록)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tombstones: Vec<String>,
+    /// 지운 시각(해시 → UNIX 초). 지운 뒤에 다시 복사한 항목을 다른 PC 의 지움 표시가 또 지우지 않도록.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted_at: BTreeMap<String, i64>,
 }
 
 /// 지운 항목 표시를 최대 몇 개까지 기억할지
@@ -330,7 +339,7 @@ impl History {
         max_items: usize,
     ) -> AddOutcome {
         // 지웠던 내용을 다시 복사했으면 "지움" 표시를 없앱니다.
-        self.tombstones.retain(|t| *t != hash);
+        self.clear_tombstone(&hash);
         if let Some(pos) = self.items.iter().position(|i| i.hash == hash) {
             let mut item = self.items.remove(pos);
             item.last_used = now;
@@ -368,13 +377,13 @@ impl History {
         AddOutcome { id, was_duplicate: false, evicted: self.trim(max_items) }
     }
 
-    /// 고정되지 않은 항목이 `max_items` 개를 넘으면 오래된 것부터 지웁니다.
+    /// 따로 챙겨 두지 않은(`is_kept`) 항목이 `max_items` 개를 넘으면 오래된 것부터 지웁니다.
     pub fn trim(&mut self, max_items: usize) -> Vec<ClipItem> {
         let mut unpinned_seen = 0;
         let mut evicted = Vec::new();
         let mut kept = Vec::with_capacity(self.items.len());
         for item in self.items.drain(..) {
-            if item.pinned {
+            if item.is_kept() {
                 kept.push(item);
             } else if unpinned_seen < max_items {
                 unpinned_seen += 1;
@@ -391,19 +400,30 @@ impl History {
         self.items.iter().find(|i| i.id == id)
     }
 
-    pub fn remove(&mut self, id: u64) -> Option<ClipItem> {
+    pub fn remove(&mut self, id: u64, now: i64) -> Option<ClipItem> {
         let pos = self.items.iter().position(|i| i.id == id)?;
         let item = self.items.remove(pos);
-        self.add_tombstone(&item.hash);
+        self.add_tombstone(&item.hash, Some(now));
         Some(item)
     }
 
-    fn add_tombstone(&mut self, hash: &str) {
+    fn clear_tombstone(&mut self, hash: &str) {
+        self.tombstones.retain(|t| t != hash);
+        self.deleted_at.remove(hash);
+    }
+
+    fn add_tombstone(&mut self, hash: &str, at: Option<i64>) {
+        if let Some(at) = at {
+            let e = self.deleted_at.entry(hash.to_string()).or_insert(at);
+            *e = (*e).max(at);
+        }
         if !self.tombstones.iter().any(|t| t == hash) {
             self.tombstones.push(hash.to_string());
             if self.tombstones.len() > MAX_TOMBSTONES {
                 let extra = self.tombstones.len() - MAX_TOMBSTONES;
-                self.tombstones.drain(..extra);
+                for old in self.tombstones.drain(..extra) {
+                    self.deleted_at.remove(&old);
+                }
             }
         }
     }
@@ -415,16 +435,21 @@ impl History {
         &mut self,
         items: &[ClipItem],
         tombstones: &[String],
+        deleted_at: &BTreeMap<String, i64>,
         respect_tombstones: bool,
         max_items: usize,
     ) -> MergeOutcome {
         let mut out = MergeOutcome::default();
         if respect_tombstones {
             for t in tombstones {
+                let at = deleted_at.get(t).copied();
                 if let Some(pos) = self.items.iter().position(|i| &i.hash == t) {
+                    if at.is_some_and(|at| self.items[pos].last_used > at) {
+                        continue; // 지운 뒤에 여기서 다시 복사한 것
+                    }
                     out.removed.push(self.items.remove(pos));
                 }
-                self.add_tombstone(t);
+                self.add_tombstone(t, at);
             }
         }
         let mut new_ids = Vec::new();
@@ -434,10 +459,13 @@ impl History {
             }
             if respect_tombstones {
                 if self.tombstones.contains(&it.hash) {
-                    continue;
+                    if !self.deleted_at.get(&it.hash).is_some_and(|at| it.last_used > *at) {
+                        continue;
+                    }
+                    self.clear_tombstone(&it.hash); // 지운 뒤에 저쪽에서 다시 복사한 것
                 }
             } else {
-                self.tombstones.retain(|t| t != &it.hash);
+                self.clear_tombstone(&it.hash);
             }
             let mut item = it.clone();
             item.id = self.alloc_id();
@@ -506,12 +534,12 @@ impl History {
         }
     }
 
-    /// 고정 항목만 남기고 모두 지웁니다.
-    pub fn clear_unpinned(&mut self) -> Vec<ClipItem> {
-        let (keep, gone): (Vec<_>, Vec<_>) = self.items.drain(..).partition(|i| i.pinned);
+    /// 챙겨 둔 항목(고정·즐겨찾기·태그)만 남기고 모두 지웁니다.
+    pub fn clear_unpinned(&mut self, now: i64) -> Vec<ClipItem> {
+        let (keep, gone): (Vec<_>, Vec<_>) = self.items.drain(..).partition(|i| i.is_kept());
         self.items = keep;
         for g in &gone {
-            self.add_tombstone(&g.hash);
+            self.add_tombstone(&g.hash, Some(now));
         }
         gone
     }
@@ -611,6 +639,43 @@ mod tests {
     }
 
     #[test]
+    fn favorites_and_tags_survive_trim_and_clear() {
+        let mut h = History::new();
+        let fav = add_text(&mut h, "fav", 0, 2).id;
+        h.toggle_favorite(fav);
+        let tag = add_text(&mut h, "tag", 0, 2).id;
+        h.toggle_tag(tag, "업무");
+        for i in 0..5 {
+            add_text(&mut h, &format!("x{}", i), i, 2);
+        }
+        assert_eq!(h.items.len(), 4);
+        h.clear_unpinned(9);
+        assert_eq!(h.items.len(), 2);
+        assert!(h.get(fav).is_some() && h.get(tag).is_some());
+    }
+
+    #[test]
+    fn recopied_item_beats_older_deletion_from_other_pc() {
+        // A 에서 지움 → B 도 지움 → A 에서 다시 복사 → B 의 지움 표시가 A 의 새 항목을 지우면 안 됨
+        let (mut a, mut b) = (History::new(), History::new());
+        let id = add_text(&mut a, "s", 1, 10).id;
+        b.merge(&a.items, &[], &a.deleted_at, true, 10);
+        a.remove(id, 5);
+        b.merge(&a.items, &a.tombstones, &a.deleted_at, true, 10);
+        assert!(b.items.is_empty());
+        add_text(&mut a, "s", 8, 10);
+        a.merge(&b.items, &b.tombstones, &b.deleted_at, true, 10);
+        assert_eq!(a.items.len(), 1);
+        b.merge(&a.items, &a.tombstones, &a.deleted_at, true, 10);
+        assert_eq!(b.items.len(), 1);
+        // 그 뒤에 다시 지우면 지워짐
+        let id = b.items[0].id;
+        b.remove(id, 9);
+        a.merge(&b.items, &b.tombstones, &b.deleted_at, true, 10);
+        assert!(a.items.is_empty());
+    }
+
+    #[test]
     fn ids_are_unique_even_if_next_id_is_stale() {
         let mut h = History::new();
         add_text(&mut h, "a", 0, 10);
@@ -648,7 +713,7 @@ mod tests {
         let a = add_text(&mut h, "a", 0, 10).id;
         add_text(&mut h, "b", 0, 10);
         h.toggle_pin(a);
-        let gone = h.clear_unpinned();
+        let gone = h.clear_unpinned(100);
         assert_eq!(gone.len(), 1);
         assert_eq!(h.items.len(), 1);
     }
@@ -675,7 +740,7 @@ mod tests {
         add_text(&mut a, "old", 10, 100);
         add_text(&mut a, "new", 30, 100);
         let gone = add_text(&mut a, "deleted here", 20, 100).id;
-        a.remove(gone);
+        a.remove(gone, 100);
 
         let mut b = History::new();
         add_text(&mut b, "deleted here", 20, 100);
@@ -683,7 +748,7 @@ mod tests {
         add_text(&mut b, "new", 40, 100);
         let b_old = a.items.iter().find(|i| i.content == ClipContent::text("old")).unwrap().hash.clone();
 
-        let out = a.merge(&b.items, &[b_old], true, 100);
+        let out = a.merge(&b.items, &[b_old], &Default::default(), true, 100);
         assert_eq!(out.added, 1, "only 'middle' is new");
         assert_eq!(out.removed.len(), 1, "'old' was deleted on the other PC");
         let texts: Vec<String> = a.items.iter().map(|i| i.content.as_plain_text().unwrap()).collect();
@@ -693,13 +758,13 @@ mod tests {
 
         assert!(out.changed);
         // 다시 합쳐도 달라지는 것이 없음
-        assert!(!a.merge(&b.items, &[], true, 100).changed);
+        assert!(!a.merge(&b.items, &[], &Default::default(), true, 100).changed);
         // 개수 제한 때문에 바로 밀려나는 오래된 항목만 있으면 "바뀌지 않음"
         let mut c = History::new();
         add_text(&mut c, "ancient", 1, 100);
-        assert!(!a.merge(&c.items, &[], true, 2).changed);
+        assert!(!a.merge(&c.items, &[], &Default::default(), true, 2).changed);
         // 백업에서 가져오기는 지운 항목도 되살립니다.
-        let out = a.merge(&b.items, &[], false, 100);
+        let out = a.merge(&b.items, &[], &Default::default(), false, 100);
         assert_eq!(out.added, 1);
         assert!(!a.tombstones.iter().any(|t| *t == crate::hash::content_hash("text", b"deleted here")));
     }

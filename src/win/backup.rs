@@ -87,7 +87,7 @@ impl App {
             }
         }
         let items = self.with_images(&b.items, None);
-        let out = self.history.merge(&items, &[], false, self.config.max_items);
+        let out = self.history.merge(&items, &[], &Default::default(), false, self.config.max_items);
         storage::delete_item_files(&self.data_dir, &out.removed);
         let new_t = backup::new_templates(&self.config.templates, &b.templates);
         let mut t_count = new_t.len();
@@ -163,6 +163,7 @@ impl App {
         }
         let mut b = Backup::new(&computer_name(), util::now_unix(), self.history.items.clone());
         b.tombstones = self.history.tombstones.clone();
+        b.deleted_at = self.history.deleted_at.clone();
         let path = dir.join(backup::sync_file_name(&computer_name()));
         if storage::write_atomic(&path, &b.to_json()).is_ok() {
             // 자기 파일은 다시 읽지 않도록 기억
@@ -193,7 +194,7 @@ impl App {
                 continue;
             };
             let items = self.with_images(&b.items, Some(&dir.join(storage::IMAGE_DIR)));
-            let out = self.history.merge(&items, &b.tombstones, true, self.config.max_items);
+            let out = self.history.merge(&items, &b.tombstones, &b.deleted_at, true, self.config.max_items);
             if out.changed {
                 storage::delete_item_files(&self.data_dir, &out.removed);
                 changed = true;

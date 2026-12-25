@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering}
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-use clipstash::config::{Config, DEFAULT_CONFIG_TOML};
+use clipstash::config::{Config, PasteKey, DEFAULT_CONFIG_TOML};
 use clipstash::history::{ClipContent, History};
 use clipstash::template::{self, Template};
 use clipstash::transform::Transform;
@@ -34,6 +34,7 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows_sys::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT, VK_CONTROL,
@@ -54,6 +55,9 @@ const HOTKEY_CAPTURE: i32 = 2;
 const HOTKEY_MANAGER: i32 = 3;
 const TIMER_SAVE: usize = 1;
 const TIMER_SYNC: usize = 2;
+/// 다른 프로그램이 클립보드를 쥐고 있어 못 읽었을 때 다시 읽기(3 은 update::TIMER_UPDATE)
+const TIMER_CLIP_RETRY: usize = 4;
+const CLIP_RETRY_MAX: u32 = 8;
 const MAIN_CLASS: &str = "ClipStash.Main";
 // NIN_SELECT / NIN_KEYSELECT (shellapi.h)
 const TRAY_SELECT: u32 = WM_USER;
@@ -102,6 +106,9 @@ pub struct App {
     config_mtime: Option<SystemTime>,
     pub history: History,
     pub paused: bool,
+    /// 항목을 지웠음 → 다음 저장 때 복구용 사본에서도 지웁니다.
+    backup_stale: bool,
+    clip_retries: u32,
     pub formats: clip::Formats,
     icon_normal: HICON,
     icon_paused: HICON,
@@ -163,6 +170,25 @@ fn self_test() -> bool {
         }
         Some("--update-test") if args.len() >= 3 => {
             out(&args[2], match update::probe() { Ok(t) => format!("OK\n{}", t), Err(e) => format!("ERR\n{}", e) });
+            true
+        }
+        // 창 제목으로 찾은 창에 글을 붙여넣어 봅니다: `--paste-test 제목 글 결과.txt [ctrlv|shiftinsert]`
+        Some("--paste-test") if args.len() >= 5 => {
+            let title = wide(&args[2]);
+            let target = unsafe { FindWindowW(null(), title.as_ptr()) };
+            let cfg = Config::default();
+            let (process, class) = (util::process_name_of_window(target).unwrap_or_default(), util::class_name(target));
+            let how = match args.get(5).map(String::as_str) {
+                Some("ctrlv") => PasteKey::CtrlV,
+                Some("shiftinsert") => PasteKey::ShiftInsert,
+                _ => cfg.paste_key(&process, &class),
+            };
+            let wrote = clip::write(null_mut(), &clip::Formats::register(), clip::Payload::Text { text: &args[3], html: None });
+            let focused = paste::focus(target);
+            if focused {
+                paste::send_paste(target, how, None);
+            }
+            out(&args[4], format!("process={} class={} how={:?} wrote={} focused={}", process, class, how, wrote, focused));
             true
         }
         Some("--net-test") if args.len() >= 3 => {
@@ -233,10 +259,23 @@ pub fn run() {
         };
         let config_mtime = std::fs::metadata(&config_path).and_then(|m| m.modified()).ok();
 
-        let mut history = storage::load_history(&data_dir);
+        let (mut history, load_state) = match storage::load_history(&data_dir) {
+            Ok(r) => r,
+            Err(e) => {
+                // 빈 기록으로 시작하면 있던 기록을 덮어쓰게 되므로 멈춥니다.
+                util::message_box(
+                    null_mut(),
+                    &format!("기록 파일을 읽을 수 없어 시작하지 않았습니다. 잠시 뒤 다시 실행해 주세요.\n\n{}", e),
+                    MB_ICONERROR,
+                );
+                return;
+            }
+        };
         let evicted = history.trim(config.max_items);
         storage::delete_item_files(&data_dir, &evicted);
-        storage::remove_orphan_images(&data_dir, &history);
+        if load_state == storage::LoadState::Clean {
+            storage::remove_orphan_images(&data_dir, &history);
+        }
 
         let load_icon = |id: u16, size: i32| {
             LoadImageW(hinst, id as usize as *const u16, IMAGE_ICON, size, size, LR_DEFAULTCOLOR) as HICON
@@ -274,6 +313,8 @@ pub fn run() {
             config_mtime,
             history,
             paused: false,
+            backup_stale: false,
+            clip_retries: 0,
             formats: clip::Formats::register(),
             icon_normal,
             icon_paused,
@@ -322,6 +363,29 @@ pub fn run() {
         if let Some(e) = config_error {
             a.balloon("설정 파일 오류 — 기본 설정으로 시작합니다", &e, true);
         }
+        match load_state {
+            storage::LoadState::Clean => {}
+            storage::LoadState::Recovered => a.balloon(
+                "기록 파일이 손상되어 사본으로 되살렸습니다",
+                "마지막으로 켰을 때까지의 기록입니다. 손상된 파일은 history.json.broken 으로 남겨 두었습니다.",
+                true,
+            ),
+            storage::LoadState::Lost => a.balloon(
+                "기록 파일이 손상되어 빈 기록으로 시작합니다",
+                "손상된 파일은 데이터 폴더에 history.json.broken 으로 남겨 두었습니다.",
+                true,
+            ),
+        }
+        // 매니저를 열어 둔 채 다른 창에 다녀오면 그 창에 붙여넣도록, 앞에 오는 창을 지켜봅니다.
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            null_mut(),
+            Some(on_foreground),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
         // 다른 PC 와 동기화(설정했을 때만): 시작할 때 한 번, 그 뒤 1분마다
         a.sync_pull();
         SetTimer(main, TIMER_SYNC, 60_000, None);
@@ -479,6 +543,8 @@ impl App {
         unsafe { KillTimer(self.main, TIMER_SAVE) };
         if let Err(e) = storage::save_history(&self.data_dir, &self.history) {
             self.balloon("기록을 저장하지 못했습니다", &e.to_string(), true);
+        } else if std::mem::take(&mut self.backup_stale) {
+            storage::refresh_backup(&self.data_dir);
         }
         self.sync_push();
     }
@@ -641,6 +707,11 @@ impl App {
         };
         let captured = match clip::read(self.main, &self.formats, &opt) {
             clip::ReadResult::Got(c) => c,
+            clip::ReadResult::Busy if self.clip_retries < CLIP_RETRY_MAX => {
+                self.clip_retries += 1;
+                unsafe { SetTimer(self.main, TIMER_CLIP_RETRY, 150, None) };
+                return;
+            }
             _ => return,
         };
         let mut captured_dib = None;
@@ -843,14 +914,19 @@ impl App {
             if self.history.get(id).is_none() {
                 continue;
             }
-            if self.write_item(id, false) {
-                self.history.mark_used(id, util::now_unix(), false);
-                self.mark_dirty();
+            if !self.write_item(id, false) {
+                // 그대로 붙여넣으면 엉뚱한(이전) 내용이 들어가므로 멈춥니다.
+                if self.image_missing(id) {
+                    continue;
+                }
+                self.queue.push_front(id);
+                QUEUE_LEN.store(self.queue.len(), Ordering::Relaxed);
+                self.balloon("클립보드를 다른 프로그램이 쓰고 있습니다", "Ctrl+V 를 한 번 더 눌러 주세요.", true);
+                return;
             }
-            let shift_insert = util::process_name_of_window(target)
-                .map(|p| self.config.uses_shift_insert(&p))
-                .unwrap_or(false);
-            paste::queue_paste(shift_insert);
+            self.history.mark_used(id, util::now_unix(), false);
+            self.mark_dirty();
+            paste::queue_paste(target, self.paste_key(target));
             break;
         }
         if self.queue.is_empty() {
@@ -1059,7 +1135,11 @@ impl App {
         if segs.is_empty() || target.is_null() || unsafe { IsWindow(target) } == 0 || !paste::focus(target) {
             return false;
         }
-        let shift_insert = util::process_name_of_window(target).map(|p| self.config.uses_shift_insert(&p)).unwrap_or(false);
+        if util::blocks_our_keys(target) {
+            self.balloon("관리자 권한 창에는 붙여넣을 수 없습니다", "ClipStash 도 관리자 권한으로 실행하면 됩니다.", true);
+            return true;
+        }
+        let how = self.paste_key(target);
         let n = segs.len();
         for (i, seg) in segs.into_iter().enumerate() {
             let ok = match &seg {
@@ -1070,7 +1150,7 @@ impl App {
                 self.balloon("붙여넣기를 마치지 못했습니다", "클립보드를 다른 프로그램이 쓰고 있습니다. 잠시 뒤 다시 해 보세요.", true);
                 return false;
             }
-            paste::send_paste(shift_insert, None);
+            paste::send_paste(target, how, None);
             if i + 1 < n {
                 // 받는 프로그램이 클립보드를 다 읽을 때까지 기다린 뒤 다음 것을 넣습니다.
                 let wait = if matches!(seg, PasteSegment::Image(_)) { 450 } else { 200 };
@@ -1113,6 +1193,9 @@ impl App {
             }
             self.paste_sequence(ids, target, action == Action::PastePlain);
             return;
+        }
+        if action == Action::CopyOnly && self.has_image(ids) {
+            self.balloon("글자만 복사했습니다", "이미지는 여러 개를 한 번에 복사할 수 없어 뺐습니다.", false);
         }
         let Some(mut text) = self.history.merge_text(ids, &self.config.merge_separator) else {
             popup::hide(self);
@@ -1159,16 +1242,41 @@ impl App {
         if copy_only || !self.config.paste_after_select || target.is_null() {
             return;
         }
-        if paste::focus(target) {
-            let shift_insert = util::process_name_of_window(target)
-                .map(|p| self.config.uses_shift_insert(&p))
-                .unwrap_or(false);
-            paste::send_paste(shift_insert, cursor_back);
+        self.paste_to(target, cursor_back);
+    }
+
+    /// 이 창에 맞는 붙여넣기 방법(일반 프로그램은 Ctrl+V, 터미널은 Shift+Insert 등)
+    fn paste_key(&self, target: HWND) -> PasteKey {
+        let how = |h: HWND| self.config.paste_key(&util::process_name_of_window(h).unwrap_or_default(), &util::class_name(h));
+        match how(target) {
+            PasteKey::CtrlV => util::focused_child(target).map(how).unwrap_or(PasteKey::CtrlV),
+            k => k,
         }
     }
 
+    /// 클립보드에 넣어 둔 내용을 대상 창에 붙여넣습니다. 못 하면 이유를 알려 줍니다.
+    pub fn paste_to(&mut self, target: HWND, cursor_back: Option<usize>) {
+        if !paste::focus(target) {
+            self.balloon("클립보드에 넣었습니다", "원래 창으로 돌아가지 못했습니다. 원하는 곳에 직접 붙여넣어 주세요.", false);
+        } else if util::blocks_our_keys(target) {
+            self.balloon(
+                "클립보드에 넣었습니다",
+                "관리자 권한으로 실행된 창이라 대신 붙여넣을 수 없습니다. 직접 붙여넣어 주세요.",
+                false,
+            );
+        } else {
+            paste::send_paste(target, self.paste_key(target), cursor_back);
+        }
+    }
+
+    fn image_missing(&self, id: u64) -> bool {
+        matches!(self.history.get(id).map(|i| &i.content),
+            Some(ClipContent::Image { file, .. }) if !storage::image_path(&self.data_dir, file).exists())
+    }
+
     pub fn delete_clip(&mut self, id: u64) {
-        if let Some(item) = self.history.remove(id) {
+        if let Some(item) = self.history.remove(id, util::now_unix()) {
+            self.backup_stale = true;
             storage::delete_item_files(&self.data_dir, &[item]);
             self.mark_dirty();
             popup::on_history_changed(self);
@@ -1236,7 +1344,7 @@ impl App {
                 add(MF_STRING, CMD_KAKAO, "카카오톡 나에게 보내기 연결…");
             }
             add(MF_SEPARATOR, 0, "");
-            add(MF_STRING, CMD_CLEAR, "고정하지 않은 기록 모두 지우기…");
+            add(MF_STRING, CMD_CLEAR, "기록 모두 지우기 (고정·즐겨찾기·태그는 남김)…");
             add(MF_SEPARATOR, 0, "");
             add(MF_STRING, CMD_UPDATE, &format!("업데이트 확인 (지금 {})", clipstash::update::CURRENT));
             add(MF_STRING, CMD_ABOUT, "ClipStash 정보");
@@ -1292,14 +1400,15 @@ impl App {
             CMD_RELOAD => self.reload_config(true),
             CMD_DATA_DIR => util::shell_open(&self.data_dir.display().to_string(), None),
             CMD_CLEAR => {
-                let n = self.history.items.iter().filter(|i| !i.pinned).count();
+                let n = self.history.items.iter().filter(|i| !i.is_kept()).count();
                 let r = util::message_box(
                     self.main,
-                    &format!("고정하지 않은 기록 {}개를 모두 지울까요?\n고정한 항목은 남습니다.", n),
+                    &format!("기록 {}개를 모두 지울까요?\n고정·즐겨찾기·태그를 붙인 항목은 남습니다.", n),
                     MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
                 );
                 if r == IDYES {
-                    let gone = self.history.clear_unpinned();
+                    let gone = self.history.clear_unpinned(util::now_unix());
+                    self.backup_stale = true;
                     storage::delete_item_files(&self.data_dir, &gone);
                     self.mark_dirty();
                     popup::on_history_changed(self);
@@ -1333,6 +1442,13 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     let a = &mut *a;
     match msg {
         WM_CLIPBOARDUPDATE => {
+            KillTimer(hwnd, TIMER_CLIP_RETRY);
+            a.clip_retries = 0;
+            a.on_clipboard_update();
+            0
+        }
+        WM_TIMER if wp == TIMER_CLIP_RETRY => {
+            KillTimer(hwnd, TIMER_CLIP_RETRY);
             a.on_clipboard_update();
             0
         }
@@ -1412,6 +1528,13 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             0
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
+    let a = APP.load(Ordering::Relaxed);
+    if !a.is_null() && (*a).manager.visible() && util::is_paste_window(hwnd) {
+        (*a).manager.target = hwnd;
     }
 }
 

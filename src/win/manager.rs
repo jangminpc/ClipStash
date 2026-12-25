@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::util::{self, wide};
-use super::{app, clip, paste, App};
+use super::{app, clip, App};
 
 const CLASS: &str = "ClipStashManager";
 const PROMPT_CLASS: &str = "ClipStashPrompt";
@@ -153,7 +153,7 @@ pub struct Manager {
     /// 미리보기용 이미지(항목 id, DIB)
     preview_dib: Option<(u64, Vec<u8>)>,
     /// 붙여넣을 창(매니저를 열기 전에 쓰던 창)
-    target: HWND,
+    pub target: HWND,
     storage_bytes: u64,
     panel_brush: HBRUSH,
     bg_brush: HBRUSH,
@@ -1285,10 +1285,7 @@ fn do_paste(a: &mut App) {
         a.balloon("클립보드에 넣었습니다", "붙여넣을 창을 찾지 못했습니다. 원하는 곳에서 Ctrl+V 를 누르세요.", false);
         return;
     }
-    if paste::focus(target) {
-        let shift_insert = util::process_name_of_window(target).map(|p| a.config.uses_shift_insert(&p)).unwrap_or(false);
-        paste::send_paste(shift_insert, None);
-    }
+    a.paste_to(target, None);
 }
 
 fn do_favorite(a: &mut App) {
@@ -1457,8 +1454,8 @@ fn more_menu(a: &mut App) {
         }
         (2, Some(_)) => {
             let ids = a.manager.targets();
-            if ids.len() == 1 && a.write_item(ids[0], true) && !a.manager.target.is_null() && paste::focus(a.manager.target) {
-                paste::send_paste(false, None);
+            if ids.len() == 1 && a.write_item(ids[0], true) {
+                a.paste_to(a.manager.target, None);
             }
         }
         (3, Some(id)) => a.ocr_item(id, false),

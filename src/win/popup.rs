@@ -336,6 +336,8 @@ pub fn create(a: &mut App) {
         );
         let old = SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize);
         EDIT_PROC.store(old, Ordering::Relaxed);
+        // 기본 제한(약 3만 자)보다 긴 글도 고칠 수 있게
+        SendMessageW(edit, EM_SETLIMITTEXT, 16 << 20, 0);
         let p = &mut a.popup;
         p.hwnd = hwnd;
         p.list = list;

@@ -53,6 +53,8 @@ pub struct Config {
     pub font_size: u32,
     pub excluded_apps: Vec<String>,
     pub shift_insert_apps: Vec<String>,
+    /// 터미널로 알아보더라도 그냥 Ctrl+V 를 보낼 프로그램
+    pub ctrl_v_apps: Vec<String>,
     pub sync_folder: String,
     pub kakao_rest_api_key: String,
     pub kakao_client_secret: String,
@@ -94,6 +96,7 @@ impl Default for Config {
             font_size: 10,
             excluded_apps: DEFAULT_EXCLUDED.iter().map(|s| s.to_string()).collect(),
             shift_insert_apps: DEFAULT_SHIFT_INSERT.iter().map(|s| s.to_string()).collect(),
+            ctrl_v_apps: Vec::new(),
             sync_folder: String::new(),
             kakao_rest_api_key: String::new(),
             kakao_client_secret: String::new(),
@@ -134,6 +137,38 @@ pub const DEFAULT_EXCLUDED: [&str; 7] = [
 
 pub const DEFAULT_SHIFT_INSERT: [&str; 3] = ["putty.exe", "mintty.exe", "kitty.exe"];
 
+/// 붙여넣기를 시키는 방법. 터미널에서는 Ctrl+V 가 붙여넣기가 아니라 `^V` 글자로 들어가고,
+/// 그 상태에서 다시 붙여넣으면 `^[[200~글~` 처럼 이상한 문구가 섞여 나옵니다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasteKey {
+    CtrlV,
+    ShiftInsert,
+    CtrlShiftV,
+    /// 옛 콘솔 창(cmd, PowerShell): 창 메뉴의 "붙여넣기" 명령
+    ConsoleMenu,
+}
+
+/// Shift+Insert 로 붙여넣는 터미널들(실행 파일 이름의 앞부분. "MobaXterm_Personal_24.2" 같은 이름도 있음)
+const TERMINALS: [&str; 13] = [
+    "putty",
+    "kitty",
+    "mintty",
+    "mobaxterm",
+    "windowsterminal",
+    "xshell",
+    "securecrt",
+    "ttermpro",
+    "tabby",
+    "alacritty",
+    "wezterm-gui",
+    "conemu",
+    "superputty",
+];
+
+/// 실행 파일 이름을 바꿔 쓰거나 다른 프로그램 안에 들어 있어도 알아볼 수 있는 터미널 창 종류
+const TERMINAL_CLASSES: [&str; 6] =
+    ["PuTTY", "KiTTY", "mintty", "VTWin32", "VirtualConsoleClass", "CASCADIA_HOSTING_WINDOW_CLASS"];
+
 /// 목록에 보여 줄 프로그램 이름("chrome.exe" → "chrome")
 pub fn app_display_name(process_name: &str) -> &str {
     let n = process_name.len();
@@ -146,13 +181,14 @@ pub fn app_display_name(process_name: &str) -> &str {
 
 /// 프로그램 이름 목록에 `process_name` 이 있는지(대소문자/경로/.exe 무시).
 pub fn app_in_list(list: &[String], process_name: &str) -> bool {
-    let norm = |s: &str| {
-        let s = s.trim().to_lowercase();
-        let s = s.rsplit(['\\', '/']).next().unwrap_or(&s).to_string();
-        s.strip_suffix(".exe").map(str::to_string).unwrap_or(s)
-    };
-    let p = norm(process_name);
-    !p.is_empty() && list.iter().any(|e| norm(e) == p)
+    let p = normalize_app(process_name);
+    !p.is_empty() && list.iter().any(|e| normalize_app(e) == p)
+}
+
+fn normalize_app(s: &str) -> String {
+    let s = s.trim().to_lowercase();
+    let s = s.rsplit(['\\', '/']).next().unwrap_or(&s).to_string();
+    s.strip_suffix(".exe").map(str::to_string).unwrap_or(s)
 }
 
 impl Config {
@@ -197,9 +233,25 @@ impl Config {
         app_in_list(&self.excluded_apps, process_name)
     }
 
-    /// Ctrl+V 대신 Shift+Insert 로 붙여넣어야 하는 프로그램인지(일부 터미널).
-    pub fn uses_shift_insert(&self, process_name: &str) -> bool {
-        app_in_list(&self.shift_insert_apps, process_name)
+    /// 이 창에 붙여넣을 때 쓸 방법. 설정에 적은 목록이 먼저이고, 다음은 알려진 터미널입니다.
+    pub fn paste_key(&self, process_name: &str, window_class: &str) -> PasteKey {
+        if app_in_list(&self.ctrl_v_apps, process_name) {
+            return PasteKey::CtrlV;
+        }
+        if app_in_list(&self.shift_insert_apps, process_name) {
+            return PasteKey::ShiftInsert;
+        }
+        if window_class == "ConsoleWindowClass" {
+            return PasteKey::ConsoleMenu;
+        }
+        let p = normalize_app(process_name);
+        if p == "hyper" {
+            return PasteKey::CtrlShiftV;
+        }
+        if TERMINALS.iter().any(|t| p.starts_with(t)) || TERMINAL_CLASSES.contains(&window_class) {
+            return PasteKey::ShiftInsert;
+        }
+        PasteKey::CtrlV
     }
 }
 
@@ -339,8 +391,12 @@ excluded_apps = [
     "dashlane.exe",
 ]
 
-# Ctrl+V 대신 Shift+Insert 로 붙여넣을 프로그램(일부 터미널 프로그램)
+# Ctrl+V 대신 Shift+Insert 로 붙여넣을 프로그램(터미널).
+# PuTTY, MobaXterm, Xshell, SecureCRT, Tera Term, Windows Terminal, cmd 등은 적지 않아도 알아서 맞춥니다.
+# 터미널에 붙여넣을 때 ^V 나 ^[[200~ 같은 문구가 나오면 그 프로그램 이름을 여기에 넣으세요.
 shift_insert_apps = ["putty.exe", "mintty.exe", "kitty.exe"]
+# 반대로, 위에 해당하더라도 그냥 Ctrl+V 로 붙여넣을 프로그램
+ctrl_v_apps = []
 
 # ── PC 간 동기화 ───────────────────────────────────────────────
 # OneDrive 같은 폴더를 적으면 기록을 그 폴더로 다른 PC 와 맞춥니다(PC 마다 같은 폴더를 적으세요).
@@ -450,7 +506,25 @@ mod tests {
         assert!(c.is_excluded("bitwarden"));
         assert!(!c.is_excluded("notepad.exe"));
         assert!(!c.is_excluded(""));
-        assert!(c.uses_shift_insert("PuTTY.exe"));
+    }
+
+    #[test]
+    fn paste_keys_for_terminals() {
+        // 예전 설정 파일(목록이 짧음)을 그대로 쓰는 사람도 새 터미널들이 되어야 함
+        let mut c = Config::from_toml("shift_insert_apps = [\"putty.exe\"]").unwrap();
+        for p in ["PuTTY.exe", "MobaXterm.exe", "MobaXterm_Personal_24.2.exe", "WindowsTerminal.exe", "Xshell.exe", "SecureCRT.exe", "ttermpro.exe"] {
+            assert_eq!(c.paste_key(p, "x"), PasteKey::ShiftInsert, "{}", p);
+        }
+        assert_eq!(c.paste_key("cmd.exe", "ConsoleWindowClass"), PasteKey::ConsoleMenu);
+        assert_eq!(c.paste_key("Hyper.exe", "Chrome_WidgetWin_1"), PasteKey::CtrlShiftV);
+        assert_eq!(c.paste_key("renamed.exe", "PuTTY"), PasteKey::ShiftInsert);
+        for p in ["notepad.exe", "chrome.exe", "Code.exe", "KakaoTalk.exe", "EXCEL.EXE", ""] {
+            assert_eq!(c.paste_key(p, "x"), PasteKey::CtrlV, "{}", p);
+        }
+        c.shift_insert_apps.push("myterm".into());
+        c.ctrl_v_apps.push("windowsterminal.exe".into());
+        assert_eq!(c.paste_key("MyTerm.exe", "x"), PasteKey::ShiftInsert);
+        assert_eq!(c.paste_key("WindowsTerminal.exe", "CASCADIA_HOSTING_WINDOW_CLASS"), PasteKey::CtrlV);
     }
 
     #[test]

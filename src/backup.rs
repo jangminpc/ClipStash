@@ -23,6 +23,9 @@ pub struct Backup {
     pub items: Vec<ClipItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tombstones: Vec<String>,
+    /// 지운 시각(해시 → UNIX 초). 예전 버전이 쓴 파일에는 없습니다.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub deleted_at: BTreeMap<String, i64>,
     /// 이미지 파일 이름 → Base64 BMP (백업 파일에만, 동기화 파일은 비어 있음)
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub images: BTreeMap<String, String>,

@@ -101,6 +101,13 @@ cargo build --release --target x86_64-pc-windows-gnu
 | 우클릭 / 메뉴 키 / Shift+F10 | 더 보기 메뉴 (바꿔서 붙여넣기 등) |
 | Esc | 여러 개 선택 해제 → 닫기 |
 
+### 터미널에 붙여넣기
+
+PuTTY·MobaXterm·Xshell·SecureCRT 같은 터미널에서는 Ctrl+V 가 붙여넣기가 아니라 `^V` 글자로 들어가고,
+그 상태에서 다시 붙여넣으면 `^[[200~글~` 처럼 이상한 문구가 섞입니다. 그래서 ClipStash 는 터미널을 알아보고
+Shift+Insert(옛 콘솔 창은 창 메뉴의 붙여넣기)로 붙여넣습니다. 알아보지 못하는 터미널이면 설정 파일의
+`shift_insert_apps` 에 실행 파일 이름을 넣으세요. 반대로 Ctrl+V 를 써야 하면 `ctrl_v_apps` 에 넣습니다.
+
 ### 순차 붙여넣기
 
 1. 트레이 메뉴 → **순차 붙여넣기** 를 켜거나, 팝업에서 **Q**.
@@ -183,7 +190,7 @@ Anthropic 의 Claude API 키를 넣으면 같은 O 키가 **AI 로 글자를 읽
 hotkey = "Alt+C"               # 팝업 단축키. 예: "Ctrl+Shift+V", "F9", 끄려면 ""
 capture_hotkey = "Ctrl+Alt+C"  # 화면 캡처 단축키, 끄려면 ""
 double_copy_ms = 0             # 400 등으로 두면 Ctrl+C 두 번으로도 열기, 0 이면 끔
-max_items = 1000               # 보관 개수(고정 항목 제외)
+max_items = 1000               # 보관 개수(고정·즐겨찾기·태그 항목 제외)
 capture_images = true          # 이미지도 기록
 paste_after_select = true      # 고르면 바로 붙여넣기(false 면 복사만)
 plain_text_by_default = false  # 항상 서식 없이 붙여넣기
@@ -193,6 +200,8 @@ popup_opacity = 100            # 불투명도 %(50~100), 낮을수록 뒤가 비
 show_preview = false           # 미리보기 칸을 처음부터 보이기(F3 으로 전환)
 merge_separator = "\n"         # 여러 개 붙여넣을 때 사이에 넣을 글자
 excluded_apps = ["keepass.exe", "1password.exe", "bitwarden.exe"]
+shift_insert_apps = ["putty.exe"]  # Shift+Insert 로 붙여넣을 프로그램(알려진 터미널은 안 적어도 됨)
+ctrl_v_apps = []               # 터미널이라도 Ctrl+V 로 붙여넣을 프로그램
 sync_folder = ""               # OneDrive 등 동기화 폴더(비우면 끔)
 kakao_rest_api_key = ""        # 카카오톡 보내기용 REST API 키(위 설명 참고)
 anthropic_api_key = ""         # AI 글자 추출용 Claude API 키(비우면 Windows OCR)
@@ -244,10 +253,11 @@ text = '''
 **확인됨**
 - 핵심 로직(기록·중복 처리·고정·템플릿·텍스트 변환·설정 파일·저장/복구·BMP 변환·단축키 해석·
   백업 파일 형식·동기화 합치기와 지운 항목 처리·Base64·카카오 토큰/메시지 만들기·로그인 응답 해석)
-  AI 글자 추출 요청·응답 해석, 단위 테스트 48개 통과 (`cargo test --lib`)
+  AI 글자 추출 요청·응답 해석, 단위 테스트 60개 통과 (`cargo test --lib`)
 - Windows 용 실행 파일 크로스 컴파일 성공, clippy 경고 없음
 - GitHub Actions 의 실제 Windows 환경에서: 빌드, 테스트, 실행 후 텍스트를 복사하면 `history.json` 에
   기록되는지, 중복 실행 방지가 되는지 자동 확인 (`.github/workflows/ci.yml`)
+- 같은 환경에서 실제로 붙여넣기: 보통 입력 칸(Ctrl+V), 콘솔 터미널(`tools/paste-check.ps1`)
 - 같은 환경에서 참고용 점검: 그림에서 영어 글자 추출(OCR), 카카오 서버로 HTTPS 요청이 오가는지
 
 **실제 Windows 화면에서 아직 확인하지 못함** — 직접 써 보시고 이상하면 알려주세요

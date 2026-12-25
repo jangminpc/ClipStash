@@ -56,6 +56,10 @@ jobs:
           Stop-Process -Id $p.Id -Force
           Write-Host "OK"
 
+      - name: 붙여넣기 확인 (보통 입력 칸, 터미널)
+        shell: pwsh
+        run: ./tools/paste-check.ps1 -Exe "$PWD\target\release\clipstash.exe"
+
       - name: 클립보드 매니저 창 캡처
         shell: pwsh
         run: |
