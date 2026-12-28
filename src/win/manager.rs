@@ -719,7 +719,9 @@ fn cat_icon(c: Category) -> char {
 fn item_icon(item: &ClipItem, cat: Category) -> char {
     match &item.content {
         ClipContent::Files { paths } if paths.len() == 1 => {
-            if std::path::Path::new(&paths[0]).extension().is_some() {
+            // "V1.0" 처럼 숫자로 끝나는 이름은 확장자가 아니므로 폴더로 봅니다.
+            let ext = std::path::Path::new(&paths[0]).extension().and_then(|e| e.to_str());
+            if ext.is_some_and(|e| e.chars().any(char::is_alphabetic)) {
                 IC_FILE
             } else {
                 IC_FOLDER

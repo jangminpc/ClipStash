@@ -285,7 +285,7 @@ pub fn open(a: &mut App) {
         b.choice_row("여러 개 합칠 때 사이에", ID_SEPARATOR, sep);
         b.end();
         b.begin("기록");
-        b.number_row("보관할 개수", ID_MAX_ITEMS, c.max_items, "개  (고정·태그는 따로 보관)");
+        b.number_row("보관할 개수", ID_MAX_ITEMS, c.max_items, "개  (고정·태그 제외)");
         b.toggle("이미지도 기록하기", ID_IMAGES, c.capture_images);
         let mut r = b.row("동기화 폴더 (선택)");
         let find = RECT { left: r.right - s(52), ..r };
