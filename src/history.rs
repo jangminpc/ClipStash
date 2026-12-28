@@ -160,7 +160,7 @@ impl ClipItem {
     pub fn preview(&self, max_chars: usize) -> String {
         match &self.content {
             ClipContent::Text { text, .. } => one_line(text, max_chars),
-            ClipContent::Image { width, height, .. } => format!("[이미지 {}×{}]", width, height),
+            ClipContent::Image { width, height, .. } => format!("이미지 {}×{}", width, height),
             ClipContent::Files { paths } => {
                 let names: Vec<&str> = paths.iter().map(|p| file_name(p)).collect();
                 let label = if paths.len() == 1 {
@@ -407,6 +407,45 @@ impl History {
         Some(item)
     }
 
+    /// 여러 항목을 한 번에 지웁니다. 되돌릴 수 있도록 원래 자리와 함께 돌려줍니다(자리 순).
+    pub fn remove_many(&mut self, ids: &[u64], now: i64) -> Vec<(usize, ClipItem)> {
+        let ids: std::collections::HashSet<u64> = ids.iter().copied().collect();
+        let mut gone = Vec::new();
+        let mut kept = Vec::with_capacity(self.items.len());
+        for (pos, item) in self.items.drain(..).enumerate() {
+            if ids.contains(&item.id) {
+                gone.push((pos, item));
+            } else {
+                kept.push(item);
+            }
+        }
+        self.items = kept;
+        for (_, g) in &gone {
+            self.add_tombstone(&g.hash, Some(now));
+        }
+        gone
+    }
+
+    /// `remove_many` 로 지운 항목을 제자리에 되돌립니다. 되돌린 개수를 돌려줍니다.
+    /// 그사이 같은 내용을 다시 복사했으면 건너뜁니다. `touch` 를 주면 마지막 사용 시각을 바꿉니다
+    /// (이미 지움 표시를 받은 다른 PC 에서도 되살아나도록).
+    pub fn restore(&mut self, gone: Vec<(usize, ClipItem)>, touch: Option<i64>) -> usize {
+        let mut n = 0;
+        for (pos, mut item) in gone {
+            self.clear_tombstone(&item.hash);
+            if self.items.iter().any(|i| i.hash == item.hash) {
+                continue;
+            }
+            if let Some(t) = touch {
+                item.last_used = t;
+            }
+            let pos = pos.min(self.items.len());
+            self.items.insert(pos, item);
+            n += 1;
+        }
+        n
+    }
+
     fn clear_tombstone(&mut self, hash: &str) {
         self.tombstones.retain(|t| t != hash);
         self.deleted_at.remove(hash);
@@ -535,13 +574,9 @@ impl History {
     }
 
     /// 챙겨 둔 항목(고정·즐겨찾기·태그)만 남기고 모두 지웁니다.
-    pub fn clear_unpinned(&mut self, now: i64) -> Vec<ClipItem> {
-        let (keep, gone): (Vec<_>, Vec<_>) = self.items.drain(..).partition(|i| i.is_kept());
-        self.items = keep;
-        for g in &gone {
-            self.add_tombstone(&g.hash, Some(now));
-        }
-        gone
+    pub fn clear_unpinned(&mut self, now: i64) -> Vec<(usize, ClipItem)> {
+        let ids: Vec<u64> = self.items.iter().filter(|i| !i.is_kept()).map(|i| i.id).collect();
+        self.remove_many(&ids, now)
     }
 
     /// 여러 항목의 텍스트를 **고른(체크한) 순서대로** 이어 붙입니다. 이미지와 없는 항목은 건너뜁니다.
@@ -673,6 +708,23 @@ mod tests {
         b.remove(id, 9);
         a.merge(&b.items, &b.tombstones, &b.deleted_at, true, 10);
         assert!(a.items.is_empty());
+    }
+
+    #[test]
+    fn delete_can_be_undone_in_place() {
+        let mut h = History::new();
+        let ids: Vec<u64> = ["a", "b", "c", "d", "e"].iter().map(|s| add_text(&mut h, s, 1, 10).id).collect();
+        let before = h.items.clone();
+        let gone = h.remove_many(&[ids[0], ids[2], ids[3]], 5);
+        assert_eq!((gone.len(), h.items.len(), h.tombstones.len()), (3, 2, 3));
+        assert_eq!(h.restore(gone, None), 3);
+        assert_eq!(h.items, before);
+        assert!(h.tombstones.is_empty() && h.deleted_at.is_empty());
+        // 지운 뒤 다시 복사했으면 겹치지 않음
+        let gone = h.remove_many(&[ids[1]], 6);
+        add_text(&mut h, "b", 7, 10);
+        assert_eq!(h.restore(gone, None), 0);
+        assert_eq!(h.items.len(), 5);
     }
 
     #[test]

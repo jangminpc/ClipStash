@@ -59,21 +59,25 @@ struct Palette {
     accent: COLORREF,
     on_accent: COLORREF,
     sel: COLORREF,
+    /// 마우스가 올라간 줄
+    hover: COLORREF,
     pin: COLORREF,
     line: COLORREF,
     warn: COLORREF,
 }
 
 const DARK: Palette = Palette {
-    bg: rgb(30, 31, 34),
-    surface: rgb(45, 47, 52),
-    text: rgb(234, 236, 239),
-    muted: rgb(138, 143, 152),
-    accent: rgb(92, 160, 255),
-    on_accent: rgb(255, 255, 255),
-    sel: rgb(50, 64, 90),
+    // 매니저 창과 같은 남색 계열
+    bg: rgb(16, 21, 33),
+    surface: rgb(24, 33, 54),
+    text: rgb(230, 235, 245),
+    muted: rgb(139, 151, 176),
+    accent: rgb(110, 160, 255),
+    on_accent: rgb(12, 18, 32),
+    sel: rgb(29, 52, 104),
+    hover: rgb(25, 34, 55),
     pin: rgb(255, 190, 40),
-    line: rgb(60, 62, 68),
+    line: rgb(42, 54, 82),
     warn: rgb(255, 110, 100),
 };
 
@@ -85,6 +89,7 @@ const LIGHT: Palette = Palette {
     accent: rgb(38, 110, 220),
     on_accent: rgb(255, 255, 255),
     sel: rgb(222, 234, 252),
+    hover: rgb(241, 244, 249),
     pin: rgb(225, 145, 0),
     line: rgb(226, 228, 232),
     warn: rgb(210, 60, 50),
@@ -162,6 +167,10 @@ pub struct Popup {
     app_chip: RECT,
     /// 열릴 때 서서히 나타나기(남은 단계)
     fade_step: u32,
+    /// 마우스가 올라간 줄
+    hot_row: Option<usize>,
+    /// 아래쪽 한 줄에 잠깐 보여 줄 알림(다음 키를 누르면 사라짐)
+    notice: Option<String>,
 }
 
 impl Default for Popup {
@@ -196,6 +205,8 @@ impl Default for Popup {
             app_filter: None,
             app_chip: RECT { left: 0, top: 0, right: 0, bottom: 0 },
             fade_step: 0,
+            hot_row: None,
+            notice: None,
         }
     }
 }
@@ -355,6 +366,7 @@ pub fn create(a: &mut App) {
 fn apply_theme(a: &mut App) {
     let dark = a.config.theme == Theme::Dark;
     let p = &mut a.popup;
+    util::set_dark_menus(dark);
     p.pal = if dark { DARK } else { LIGHT };
     p.show_preview = a.config.show_preview;
     unsafe {
@@ -485,6 +497,36 @@ fn target_alpha(a: &App) -> u8 {
     (a.config.popup_opacity as u32 * 255 / 100) as u8
 }
 
+/// 목록이 다 보이는 높이(너무 작아지지 않게, `max` 를 넘지 않게)
+fn fitted_height(p: &Popup, max: i32) -> i32 {
+    let mut h = p.header_h + p.footer_h + p.scale(4);
+    for i in 0..p.rows.len() {
+        h += unsafe { SendMessageW(p.list, LB_GETITEMHEIGHT, i, 0) }.max(0) as i32;
+        if h >= max {
+            return max;
+        }
+    }
+    h.max(p.scale(320)).min(max)
+}
+
+/// 작게 열린 팝업을 설정한 높이까지 늘립니다(미리보기나 편집 칸을 켤 때). 화면 밖으로 나가지 않게 합니다.
+fn grow_to_full(a: &App) {
+    let p = &a.popup;
+    unsafe {
+        let mut r: RECT = std::mem::zeroed();
+        GetWindowRect(p.hwnd, &mut r);
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(MonitorFromWindow(p.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
+        let wa = mi.rcWork;
+        let h = p.scale(a.config.popup_height as i32).min((wa.bottom - wa.top) * 9 / 10);
+        if h > r.bottom - r.top {
+            let y = r.top.min(wa.bottom - h).max(wa.top);
+            SetWindowPos(p.hwnd, null_mut(), r.left, y, r.right - r.left, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
 pub fn show(a: &mut App, target: HWND, at_mouse: bool) {
     a.reload_config(false);
     let target = if util::is_own_window(target) { null_mut() } else { target };
@@ -514,7 +556,19 @@ pub fn show(a: &mut App, target: HWND, at_mouse: bool) {
         let wa = mi.rcWork;
         // 화면보다 크면 화면에 맞춥니다(가로 95%, 세로 90%).
         let w = p.scale(a.config.popup_width as i32).min((wa.right - wa.left) * 95 / 100);
-        let h = p.scale(a.config.popup_height as i32).min((wa.bottom - wa.top) * 9 / 10);
+        let full_h = p.scale(a.config.popup_height as i32).min((wa.bottom - wa.top) * 9 / 10);
+        // 내용을 먼저 채워, 항목이 적으면 그만큼만 작게 엽니다.
+        p.tab = Tab::History;
+        p.marks.clear();
+        p.app_filter = None;
+        p.notice = None;
+        end_edit(p);
+        p.image_cache = None;
+        p.show_preview = a.config.show_preview;
+        p.rows.clear();
+        refresh(a);
+        let p = &mut a.popup;
+        let h = if p.show_preview { full_h } else { fitted_height(p, full_h) };
         let (mut x, mut y);
         if a.config.popup_position == PopupPosition::Center && !at_mouse {
             x = wa.left + (wa.right - wa.left - w) / 2;
@@ -534,16 +588,8 @@ pub fn show(a: &mut App, target: HWND, at_mouse: bool) {
         y = y.max(wa.top);
         SetWindowPos(p.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
 
-        p.tab = Tab::History;
-        p.marks.clear();
-        p.app_filter = None;
-        end_edit(p);
-        p.image_cache = None;
-        p.show_preview = a.config.show_preview;
         ShowWindow(p.preview, if p.show_preview { SW_SHOWNA } else { SW_HIDE });
         layout(p);
-        p.rows.clear();
-        refresh(a);
         select(&a.popup, 0);
         let alpha = target_alpha(a);
         let p = &mut a.popup;
@@ -682,6 +728,7 @@ pub fn refresh(a: &mut App) {
     let p = &mut a.popup;
     let prev = p.selected();
     p.rows = rows;
+    p.hot_row = None;
     unsafe {
         SendMessageW(p.list, WM_SETREDRAW, 0, 0);
         SendMessageW(p.list, LB_RESETCONTENT, 0, 0);
@@ -798,19 +845,34 @@ fn activate(a: &mut App, row: Option<RowRef>, action: Action) {
 }
 
 fn delete_selected(a: &mut App) {
-    if let Some(RowRef::Clip(id)) = a.popup.selected() {
-        let idx = a.popup.selected_index().unwrap_or(0);
-        a.delete_clip(id);
-        select(&a.popup, idx as isize);
-    }
+    // 체크한 것이 있으면 모두, 없으면 고른 하나
+    let ids = match a.popup.selected() {
+        _ if !a.popup.marks.is_empty() => std::mem::take(&mut a.popup.marks),
+        Some(RowRef::Clip(id)) => vec![id],
+        _ => return,
+    };
+    let idx = a.popup.selected_index().unwrap_or(0);
+    let n = a.delete_clips(&ids);
+    select(&a.popup, idx as isize);
+    a.popup.notice = Some(format!("{}개 지움  ·  Ctrl+Z 되돌리기", n));
+    redraw(&a.popup);
+}
+
+fn undo_delete(a: &mut App) {
+    let n = a.undo_delete();
+    a.popup.notice = Some(if n > 0 { format!("{}개를 되돌렸습니다", n) } else { "되돌릴 항목이 없습니다".to_string() });
+    redraw(&a.popup);
 }
 
 fn toggle_preview(a: &mut App) {
     let p = &mut a.popup;
     p.show_preview = !p.show_preview;
     unsafe { ShowWindow(p.preview, if p.show_preview { SW_SHOWNA } else { SW_HIDE }) };
-    layout(p);
-    unsafe { InvalidateRect(p.hwnd, null(), 0) };
+    if a.popup.show_preview {
+        grow_to_full(a);
+    }
+    layout(&mut a.popup);
+    unsafe { InvalidateRect(a.popup.hwnd, null(), 0) };
 }
 
 // ── 붙여넣기 전 편집(F2) ──────────────────────────────────────
@@ -831,6 +893,7 @@ fn start_edit(a: &mut App) {
             (ex.text, caret)
         }
     };
+    grow_to_full(a);
     let p = &mut a.popup;
     p.marks.clear();
     p.editing = Some(row);
@@ -1194,7 +1257,8 @@ fn context_menu(a: &mut App, screen: POINT) {
                     add(m, MF_STRING, M_TEMPLATE, "템플릿으로 저장\tCtrl+T");
                 }
                 add(m, MF_SEPARATOR, 0, "");
-                add(m, MF_STRING, M_DELETE, "삭제\tDel");
+                let n = a.popup.marks.len();
+                add(m, MF_STRING, M_DELETE, &if n > 1 { format!("체크한 {}개 삭제\tDel", n) } else { "삭제\tDel".to_string() });
             }
             RowRef::Template(_) => add(m, MF_STRING, M_EDIT_CONFIG, "설정 파일에서 템플릿 편집"),
         }
@@ -1310,6 +1374,9 @@ fn handle_key(a: &mut App, vk: VIRTUAL_KEY) -> bool {
     let ctrl = key_down(VK_CONTROL);
     let shift = key_down(VK_SHIFT);
     let paste = if shift { Action::PastePlain } else { Action::Paste };
+    if a.popup.notice.take().is_some() {
+        unsafe { InvalidateRect(a.popup.hwnd, null(), 0) };
+    }
     match vk {
         VK_UP if shift => extend_marks(&mut a.popup, -1),
         // Shift+O: 인터넷 없이 Windows 내장 OCR 로
@@ -1373,6 +1440,7 @@ fn handle_key(a: &mut App, vk: VIRTUAL_KEY) -> bool {
             _ => return false,
         },
         _ if ctrl => match vk as u8 {
+            b'Z' => undo_delete(a),
             b'P' => {
                 if let Some(RowRef::Clip(id)) = a.popup.selected() {
                     a.toggle_pin(id);
@@ -1402,6 +1470,8 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 return 0;
             }
         }
+        WM_MOUSEMOVE => util::update_hot_row(hwnd, &mut app().popup.hot_row, Some(lp)),
+        util::WM_MOUSELEAVE => util::update_hot_row(hwnd, &mut app().popup.hot_row, None),
         // 체크박스를 누르면 체크/해제(체크한 순서대로 번호가 붙음), 나머지 곳은 한 번 클릭 = 붙여넣기
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if !key_down(VK_CONTROL) && !key_down(VK_SHIFT) => {
             let a = app();
@@ -1723,6 +1793,8 @@ unsafe fn paint_chrome_into(a: &mut App, hwnd: HWND, dc: HDC) {
     let queue_on = a.queue_on || !a.queue.is_empty();
     let (hint, color) = if p.editing.is_some() {
         ("고치는 중  ·  Ctrl+Enter 붙여넣기  ·  Esc 취소".to_string(), pal.accent)
+    } else if let Some(msg) = &p.notice {
+        (msg.clone(), pal.accent)
     } else if n > 0 {
         (format!("{}개 체크  ·  Enter 체크한 순서대로 붙여넣기  ·  Esc 해제", n), pal.accent)
     } else if queue_on && p.tab != Tab::Templates {
@@ -1833,6 +1905,7 @@ unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
     }
     let Some(row) = p.rows.get(dis.itemID as usize) else { return };
     let selected = dis.itemState & ODS_SELECTED != 0;
+    let hot = p.hot_row == Some(dis.itemID as usize);
     let mark = match row.r {
         RowRef::Clip(id) => p.mark_order(id),
         RowRef::Template(_) => None,
@@ -1843,7 +1916,11 @@ unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
         // 고른 줄은 왼쪽에 진한 막대로 한 번 더 표시
         let bar = RECT { left: r.left, top: r.top + p.scale(6), right: r.left + p.scale(3), bottom: r.bottom - p.scale(6) };
         fill(dc, &bar, pal.accent);
+    } else if hot {
+        let r = RECT { left: rc.left + p.scale(4), top: rc.top + p.scale(1), right: rc.right - p.scale(4), bottom: rc.bottom - p.scale(1) };
+        fill_round(dc, &r, p.scale(8), pal.hover);
     }
+    let row_bg = if selected { pal.sel } else if hot { pal.hover } else { pal.bg };
     let (check_l, check_r, num_l, content_l) = p.lead_x();
     let cy = (rc.top + rc.bottom) / 2;
 
@@ -1858,16 +1935,16 @@ unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
             draw_text(dc, &(order + 1).to_string(), &mut tr, pal.on_accent, p.font_small, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         } else {
             // 체크하지 않은 상자는 옅게(고른 줄에서만 조금 진하게)
-            fill_round(dc, &br, radius, if selected { pal.muted } else { pal.line });
+            fill_round(dc, &br, radius, if selected || hot { pal.muted } else { pal.line });
             let t = p.scale(2).max(1);
             let ir = RECT { left: br.left + t, top: br.top + t, right: br.right - t, bottom: br.bottom - t };
-            fill_round(dc, &ir, (radius - t).max(1), if selected { pal.sel } else { pal.bg });
+            fill_round(dc, &ir, (radius - t).max(1), row_bg);
         }
     }
-    // 그 옆: 번호(1~9 바로 붙여넣기)
-    if dis.itemID < 9 {
+    // 그 옆: 번호(1~9, 0 = 열 번째. 누르면 바로 붙여넣기)
+    if dis.itemID < 10 {
         let mut r = RECT { left: rc.left + num_l, top: rc.top, right: rc.left + num_l + p.scale(16), bottom: rc.bottom };
-        draw_text(dc, &(dis.itemID + 1).to_string(), &mut r, pal.muted, p.font_small, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        draw_text(dc, &((dis.itemID + 1) % 10).to_string(), &mut r, pal.muted, p.font_small, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
     let mut x = rc.left + content_l;
     let pad = p.scale(12);
@@ -1875,7 +1952,6 @@ unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
     // 이미지면 작은 썸네일
     {
         if let Some((bmp, tw, th)) = thumb {
-            let box_w = THUMB_W * p.dpi as i32 / 96;
             let ty = cy - th / 2;
             let mem = CreateCompatibleDC(dc);
             let old = SelectObject(mem, bmp as HGDIOBJ);
@@ -1886,7 +1962,7 @@ unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
             let b = CreateSolidBrush(pal.line);
             FrameRect(dc, &frame, b);
             DeleteObject(b as HGDIOBJ);
-            x += box_w + p.scale(10);
+            x += tw + p.scale(10);
         }
     }
 

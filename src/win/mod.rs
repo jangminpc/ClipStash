@@ -22,7 +22,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use clipstash::config::{Config, PasteKey, DEFAULT_CONFIG_TOML};
-use clipstash::history::{ClipContent, History};
+use clipstash::history::{ClipContent, ClipItem, History};
 use clipstash::template::{self, Template};
 use clipstash::transform::Transform;
 use clipstash::hotkey::DoubleTap;
@@ -108,6 +108,8 @@ pub struct App {
     pub paused: bool,
     /// 항목을 지웠음 → 다음 저장 때 복구용 사본에서도 지웁니다.
     backup_stale: bool,
+    /// 방금 지운 항목들(원래 자리와 함께). Ctrl+Z 로 되돌립니다.
+    last_deleted: Vec<(usize, ClipItem)>,
     clip_retries: u32,
     pub formats: clip::Formats,
     icon_normal: HICON,
@@ -314,6 +316,7 @@ pub fn run() {
             history,
             paused: false,
             backup_stale: false,
+            last_deleted: Vec::new(),
             clip_retries: 0,
             formats: clip::Formats::register(),
             icon_normal,
@@ -420,7 +423,8 @@ impl App {
         self.data_dir.join(storage::CONFIG_FILE)
     }
 
-    fn register_hotkey(&mut self) {
+    /// 단축키를 모두 풉니다(설정 창에서 새 단축키를 누르는 동안).
+    pub fn unregister_hotkeys(&mut self) {
         unsafe {
             if self.hotkey_ok {
                 UnregisterHotKey(self.main, HOTKEY_ID);
@@ -435,6 +439,10 @@ impl App {
                 self.manager_hotkey_ok = false;
             }
         }
+    }
+
+    pub fn register_hotkey(&mut self) {
+        self.unregister_hotkeys();
         let main_hk = self.config.hotkey.clone();
         let cap_hk = self.config.capture_hotkey.clone();
         self.hotkey_ok = self.register_one(HOTKEY_ID, &main_hk, "hotkey");
@@ -456,8 +464,8 @@ impl App {
                     self.balloon(
                         "단축키를 등록하지 못했습니다",
                         &format!(
-                            "{} 는 다른 프로그램이 이미 쓰고 있습니다. 트레이 메뉴 → 설정 파일 열기에서 {} 를 바꿔주세요.",
-                            text, key_name
+                            "{} 는 다른 프로그램이 이미 쓰고 있습니다. 트레이 메뉴의 설정에서 다른 단축키를 눌러 바꿔 주세요.",
+                            text
                         ),
                         true,
                     );
@@ -550,18 +558,12 @@ impl App {
     }
 
     fn shutdown(&mut self) {
+        self.forget_deleted();
         self.save_now();
+        manager::save_placement(self);
+        self.unregister_hotkeys();
         unsafe {
             RemoveClipboardFormatListener(self.main);
-            if self.hotkey_ok {
-                UnregisterHotKey(self.main, HOTKEY_ID);
-            }
-            if self.capture_hotkey_ok {
-                UnregisterHotKey(self.main, HOTKEY_CAPTURE);
-            }
-            if self.manager_hotkey_ok {
-                UnregisterHotKey(self.main, HOTKEY_MANAGER);
-            }
             if !self.kb_hook.is_null() {
                 UnhookWindowsHookEx(self.kb_hook);
             }
@@ -655,11 +657,7 @@ impl App {
         let name: String = clipstash::history::one_line(&text, 24);
         let t = Template { name, group: Some("내 템플릿".into()), text };
         match self.append_templates(std::slice::from_ref(&t)) {
-            Ok(()) => self.balloon(
-                "템플릿으로 저장했습니다",
-                &format!("\"{}\" — 팝업의 템플릿 탭에서 볼 수 있습니다.", t.name),
-                false,
-            ),
+            Ok(()) => self.notify("템플릿으로 저장했습니다", &format!("\"{}\" — 팝업의 템플릿 탭에서 볼 수 있습니다.", t.name)),
             Err(e) => self.balloon("템플릿을 저장하지 못했습니다", &e, true),
         }
     }
@@ -677,7 +675,7 @@ impl App {
             cur.push_str(&body);
         }
         storage::write_atomic(&path, cur.as_bytes()).map_err(|e| e.to_string())?;
-        self.reload_config(true);
+        self.reload_config(false);
         Ok(())
     }
 
@@ -1274,12 +1272,53 @@ impl App {
             Some(ClipContent::Image { file, .. }) if !storage::image_path(&self.data_dir, file).exists())
     }
 
-    pub fn delete_clip(&mut self, id: u64) {
-        if let Some(item) = self.history.remove(id, util::now_unix()) {
+    /// 항목들을 지웁니다. 다음에 다른 것을 지우거나 프로그램을 끌 때까지 되돌릴 수 있습니다.
+    pub fn delete_clips(&mut self, ids: &[u64]) -> usize {
+        let gone = self.history.remove_many(ids, util::now_unix());
+        self.after_delete(gone)
+    }
+
+    fn after_delete(&mut self, gone: Vec<(usize, ClipItem)>) -> usize {
+        let n = gone.len();
+        if n > 0 {
+            self.forget_deleted();
+            self.last_deleted = gone;
             self.backup_stale = true;
-            storage::delete_item_files(&self.data_dir, &[item]);
             self.mark_dirty();
             popup::on_history_changed(self);
+        }
+        n
+    }
+
+    /// 방금 지운 항목들을 되돌립니다.
+    pub fn undo_delete(&mut self) -> usize {
+        let gone = std::mem::take(&mut self.last_deleted);
+        if gone.is_empty() {
+            return 0;
+        }
+        let touch = (!self.config.sync_folder.trim().is_empty()).then(|| util::now_unix() + 1);
+        let n = self.history.restore(gone, touch);
+        self.mark_dirty();
+        popup::on_history_changed(self);
+        n
+    }
+
+    /// 되돌리기용으로 들고 있던 항목을 놓고 이미지 파일을 정리합니다(그사이 다시 복사한 이미지는 둡니다).
+    fn forget_deleted(&mut self) {
+        let gone: Vec<ClipItem> = std::mem::take(&mut self.last_deleted)
+            .into_iter()
+            .map(|(_, i)| i)
+            .filter(|i| !self.history.items.iter().any(|h| h.hash == i.hash))
+            .collect();
+        storage::delete_item_files(&self.data_dir, &gone);
+    }
+
+    /// 가벼운 알림: 매니저를 보고 있으면 창 아래 한 줄로, 아니면 풍선 알림으로.
+    pub fn notify(&mut self, title: &str, text: &str) {
+        if self.manager.visible() && unsafe { GetForegroundWindow() } == self.manager.hwnd {
+            manager::flash(self, title);
+        } else {
+            self.balloon(title, text, false);
         }
     }
 
@@ -1408,10 +1447,8 @@ impl App {
                 );
                 if r == IDYES {
                     let gone = self.history.clear_unpinned(util::now_unix());
-                    self.backup_stale = true;
-                    storage::delete_item_files(&self.data_dir, &gone);
-                    self.mark_dirty();
-                    popup::on_history_changed(self);
+                    let n = self.after_delete(gone);
+                    self.balloon(&format!("기록 {}개를 지웠습니다", n), "되돌리려면 매니저나 팝업에서 Ctrl+Z 를 누르세요.", false);
                 }
             }
             CMD_ABOUT => {

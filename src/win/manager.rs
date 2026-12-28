@@ -31,16 +31,18 @@ const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
 }
 
-const BG: COLORREF = rgb(13, 17, 27);
+pub(super) const BG: COLORREF = rgb(13, 17, 27);
 const SIDE: COLORREF = rgb(18, 23, 36);
-const PANEL: COLORREF = rgb(17, 25, 44);
-const PANEL2: COLORREF = rgb(24, 35, 60);
+pub(super) const PANEL: COLORREF = rgb(17, 25, 44);
+pub(super) const PANEL2: COLORREF = rgb(24, 35, 60);
 const SEL: COLORREF = rgb(29, 52, 104);
-const LINE: COLORREF = rgb(36, 48, 76);
-const TEXT: COLORREF = rgb(230, 235, 245);
-const MUTED: COLORREF = rgb(139, 151, 176);
-const ACCENT: COLORREF = rgb(47, 107, 255);
-const ACCENT_TEXT: COLORREF = rgb(120, 165, 255);
+pub(super) const HOVER: COLORREF = rgb(23, 33, 55);
+pub(super) const LINE: COLORREF = rgb(36, 48, 76);
+pub(super) const TEXT: COLORREF = rgb(230, 235, 245);
+pub(super) const MUTED: COLORREF = rgb(139, 151, 176);
+pub(super) const ACCENT: COLORREF = rgb(47, 107, 255);
+pub(super) const ACCENT_HOT: COLORREF = rgb(78, 131, 255);
+pub(super) const ACCENT_TEXT: COLORREF = rgb(120, 165, 255);
 const DANGER: COLORREF = rgb(248, 113, 113);
 const STAR: COLORREF = rgb(250, 190, 40);
 const TAG_COLORS: [COLORREF; 8] = [
@@ -121,13 +123,19 @@ enum Hit {
     Tab(Tab),
     AppFilter,
     Tool(Tool),
-    HeaderSettings,
     HeaderMore,
     PvOpen,
     PvCopy,
     PvSave,
     DetailAddTag,
     DetailTag(String),
+}
+
+struct Preview {
+    id: u64,
+    area: (i32, i32),
+    bmp: HBITMAP,
+    size: (i32, i32),
 }
 
 pub struct Manager {
@@ -150,8 +158,17 @@ pub struct Manager {
     checks: Vec<u64>,
     hits: Vec<(RECT, Hit)>,
     thumbs: HashMap<u64, (HBITMAP, i32, i32)>,
-    /// 미리보기용 이미지(항목 id, DIB)
-    preview_dib: Option<(u64, Vec<u8>)>,
+    /// 미리보기 칸 크기에 맞춰 줄여 둔 이미지(항목 id, 칸 크기, 비트맵과 크기)
+    preview: Option<Preview>,
+    /// 항목별 종류(내용을 매번 훑지 않도록)
+    cats: HashMap<u64, Category>,
+    cat_counts: HashMap<Category, usize>,
+    /// 마우스가 올라간 단추와 목록 줄
+    hot: Option<Hit>,
+    hot_row: Option<usize>,
+    /// 아래쪽에 잠깐 보여 줄 알림
+    status: Option<String>,
+    maximized: bool,
     /// 붙여넣을 창(매니저를 열기 전에 쓰던 창)
     pub target: HWND,
     storage_bytes: u64,
@@ -180,7 +197,13 @@ impl Default for Manager {
             checks: Vec::new(),
             hits: Vec::new(),
             thumbs: HashMap::new(),
-            preview_dib: None,
+            preview: None,
+            cats: HashMap::new(),
+            cat_counts: HashMap::new(),
+            hot: None,
+            hot_row: None,
+            status: None,
+            maximized: false,
             target: null_mut(),
             storage_bytes: 0,
             panel_brush: null_mut(),
@@ -252,11 +275,64 @@ pub fn register(hinst: HINSTANCE) {
 /// 매니저 창을 열거나(이미 열려 있으면 앞으로) 숨깁니다.
 pub fn toggle(a: &mut App) {
     if a.manager.visible() && unsafe { GetForegroundWindow() } == a.manager.hwnd {
-        unsafe { ShowWindow(a.manager.hwnd, SW_HIDE) };
+        hide(a);
     } else {
         open(a);
     }
 }
+
+pub fn hide(a: &mut App) {
+    save_placement(a);
+    unsafe { ShowWindow(a.manager.hwnd, SW_HIDE) };
+}
+
+const PLACEMENT_FILE: &str = "manager-window";
+
+/// 창 위치와 크기를 기억합니다(다음에 열 때 그대로).
+pub fn save_placement(a: &App) {
+    let hwnd = a.manager.hwnd;
+    if !a.manager.visible() {
+        return;
+    }
+    unsafe {
+        let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+        wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+        if GetWindowPlacement(hwnd, &mut wp) == 0 {
+            return;
+        }
+        let r = wp.rcNormalPosition;
+        let max = IsZoomed(hwnd) != 0 || (IsIconic(hwnd) != 0 && wp.flags & WPF_RESTORETOMAXIMIZED != 0);
+        let line = format!("{} {} {} {} {}", r.left, r.top, r.right, r.bottom, max as i32);
+        let _ = std::fs::write(a.data_dir.join(PLACEMENT_FILE), line);
+    }
+}
+
+unsafe fn restore_placement(a: &mut App) {
+    let Ok(text) = std::fs::read_to_string(a.data_dir.join(PLACEMENT_FILE)) else { return };
+    let v: Vec<i32> = text.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+    let [left, top, right, bottom, max] = v[..] else { return };
+    let r = RECT { left, top, right, bottom };
+    // 모니터를 뺐거나 값이 이상하면 기본 위치로
+    if right - left < 300 || bottom - top < 200 || MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_null() {
+        return;
+    }
+    let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+    wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+    wp.showCmd = SW_HIDE as u32;
+    wp.rcNormalPosition = r;
+    SetWindowPlacement(a.manager.hwnd, &wp);
+    a.manager.maximized = max != 0;
+}
+
+/// 창 아래쪽에 잠깐 알림을 보여 줍니다.
+pub fn flash(a: &mut App, msg: &str) {
+    a.manager.status = Some(msg.to_string());
+    unsafe {
+        SetTimer(a.manager.hwnd, TIMER_STATUS, 3500, None);
+        InvalidateRect(a.manager.hwnd, null(), 0);
+    }
+}
+const TIMER_STATUS: usize = 0x5B10;
 
 pub fn open(a: &mut App) {
     super::popup::hide(a);
@@ -267,6 +343,7 @@ pub fn open(a: &mut App) {
         }
         if a.manager.hwnd.is_null() {
             create(a);
+            restore_placement(a);
         }
         let m = &mut a.manager;
         if m.hwnd.is_null() {
@@ -274,9 +351,12 @@ pub fn open(a: &mut App) {
         }
         m.storage_bytes = storage_size(&a.data_dir);
         refresh(a);
-        let m = &a.manager;
+        let m = &mut a.manager;
+        m.status = None;
         if IsIconic(m.hwnd) != 0 {
             ShowWindow(m.hwnd, SW_RESTORE);
+        } else if std::mem::take(&mut m.maximized) {
+            ShowWindow(m.hwnd, SW_SHOWMAXIMIZED);
         } else {
             ShowWindow(m.hwnd, SW_SHOW);
         }
@@ -440,7 +520,7 @@ fn geo(m: &Manager) -> Geo {
     let right = RECT { left: rc.right - pad - right_w, top: top_h, right: rc.right - pad, bottom: bottom.top - s(6) };
     let center = RECT { left: side_w + pad, top: top_h, right: right.left - s(16), bottom: bottom.top - s(6) };
     let list_panel = RECT { left: center.left, top: center.top + s(37), right: center.right, bottom: center.bottom };
-    let search_box = RECT { left: side_w + pad, top: s(12), right: rc.right - pad - s(86), bottom: s(46) };
+    let search_box = RECT { left: side_w + pad, top: s(12), right: rc.right - pad - s(46), bottom: s(46) };
     Geo { side_w, center, list_panel, right, bottom, search_box }
 }
 
@@ -474,10 +554,10 @@ fn storage_size(dir: &std::path::Path) -> u64 {
     total
 }
 
-fn matches_side(item: &ClipItem, side: &Side) -> bool {
+fn matches_side(item: &ClipItem, cat: Option<&Category>, side: &Side) -> bool {
     match side {
         Side::All => true,
-        Side::Cat(c) => item.category() == *c,
+        Side::Cat(c) => cat == Some(c),
         Side::Favorites => item.favorite,
         Side::Tag(t) => item.tags.iter().any(|x| x == t),
     }
@@ -496,6 +576,22 @@ pub fn refresh(a: &mut App) {
             unsafe { DeleteObject(b as HGDIOBJ) };
         }
     }
+    if m.preview.as_ref().is_some_and(|p| history.get(p.id).is_none()) {
+        drop_preview(m);
+    }
+    m.cat_counts.clear();
+    let mut cats = HashMap::with_capacity(history.items.len());
+    for i in &history.items {
+        let c = m.cats.get(&i.id).copied().unwrap_or_else(|| i.category());
+        cats.insert(i.id, c);
+        *m.cat_counts.entry(c).or_default() += 1;
+    }
+    m.cats = cats;
+    m.hot_row = None;
+    // 다른 창(목록)에서 마지막 태그가 떼어졌으면 전체로
+    if matches!(&m.side, Side::Tag(t) if !history.items.iter().any(|i| i.tags.contains(t))) {
+        m.side = Side::All;
+    }
     let q = Query::new(&m.query);
     let rows: Vec<RowRef> = match m.tab {
         Tab::Templates => a
@@ -510,7 +606,7 @@ pub fn refresh(a: &mut App) {
             .items
             .iter()
             .filter(|i| tab != Tab::Pinned || i.pinned)
-            .filter(|i| matches_side(i, &m.side))
+            .filter(|i| matches_side(i, m.cats.get(&i.id), &m.side))
             .filter(|i| match (&m.app_filter, &i.source_app) {
                 (None, _) => true,
                 (Some(f), Some(s)) => f.eq_ignore_ascii_case(s),
@@ -547,7 +643,7 @@ unsafe fn fill(dc: HDC, rc: &RECT, color: COLORREF) {
     DeleteObject(b as HGDIOBJ);
 }
 
-unsafe fn round(dc: HDC, rc: &RECT, radius: i32, fill_c: COLORREF, border: Option<COLORREF>) {
+pub(super) unsafe fn round(dc: HDC, rc: &RECT, radius: i32, fill_c: COLORREF, border: Option<COLORREF>) {
     let b = CreateSolidBrush(fill_c);
     let pen = CreatePen(PS_SOLID, 1, border.unwrap_or(fill_c));
     let ob = SelectObject(dc, b as HGDIOBJ);
@@ -559,7 +655,7 @@ unsafe fn round(dc: HDC, rc: &RECT, radius: i32, fill_c: COLORREF, border: Optio
     DeleteObject(pen as HGDIOBJ);
 }
 
-unsafe fn text(dc: HDC, s: &str, rc: &RECT, color: COLORREF, font: HFONT, flags: DRAW_TEXT_FORMAT) {
+pub(super) unsafe fn text(dc: HDC, s: &str, rc: &RECT, color: COLORREF, font: HFONT, flags: DRAW_TEXT_FORMAT) {
     let mut w: Vec<u16> = s.encode_utf16().collect();
     let mut r = *rc;
     let old = SelectObject(dc, font as HGDIOBJ);
@@ -577,7 +673,7 @@ unsafe fn icon(dc: HDC, m: &Manager, c: char, rc: &RECT, color: COLORREF) {
     text(dc, &c.to_string(), rc, color, m.icons, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 }
 
-unsafe fn text_w(dc: HDC, s: &str, font: HFONT) -> i32 {
+pub(super) unsafe fn text_w(dc: HDC, s: &str, font: HFONT) -> i32 {
     let mut w: Vec<u16> = s.encode_utf16().collect();
     let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     let old = SelectObject(dc, font as HGDIOBJ);
@@ -620,7 +716,7 @@ fn cat_icon(c: Category) -> char {
     }
 }
 
-fn item_icon(item: &ClipItem) -> char {
+fn item_icon(item: &ClipItem, cat: Category) -> char {
     match &item.content {
         ClipContent::Files { paths } if paths.len() == 1 => {
             if std::path::Path::new(&paths[0]).extension().is_some() {
@@ -629,7 +725,7 @@ fn item_icon(item: &ClipItem) -> char {
                 IC_FOLDER
             }
         }
-        _ => cat_icon(item.category()),
+        _ => cat_icon(cat),
     }
 }
 
@@ -722,12 +818,7 @@ unsafe fn paint_sidebar(a: &mut App, dc: HDC, g: &Geo, rc: RECT) {
     // 사이드바는 살짝 다른 바탕으로 구분만 합니다.
     fill(dc, &RECT { left: 0, top: 0, right: g.side_w, bottom: rc.bottom }, SIDE);
 
-    let mut counts: HashMap<Category, usize> = HashMap::new();
-    let mut favs = 0;
-    for i in &a.history.items {
-        *counts.entry(i.category()).or_default() += 1;
-        favs += i.favorite as usize;
-    }
+    let favs = a.history.items.iter().filter(|i| i.favorite).count();
     let total = a.history.items.len();
     let row_h = s(34);
     let x0 = s(10);
@@ -740,7 +831,7 @@ unsafe fn paint_sidebar(a: &mut App, dc: HDC, g: &Geo, rc: RECT) {
     y += s(10);
     caption(m, dc, "종류", x0, &mut y, x1, None);
     for c in Category::ALL {
-        let n = *counts.get(&c).unwrap_or(&0);
+        let n = *m.cat_counts.get(&c).unwrap_or(&0);
         let side = Side::Cat(c);
         if n == 0 && m.side != side {
             continue;
@@ -765,7 +856,7 @@ unsafe fn paint_sidebar(a: &mut App, dc: HDC, g: &Geo, rc: RECT) {
         let side = Side::Tag(t.clone());
         let r = RECT { left: x0, top: y, right: x1, bottom: y + row_h - s(2) };
         let active = m.side == side;
-        side_bg(m, dc, &r, active);
+        side_bg(m, dc, &r, active, &Hit::Side(side.clone()));
         let dot = RECT { left: r.left + s(15), top: (r.top + r.bottom) / 2 - s(4), right: r.left + s(23), bottom: (r.top + r.bottom) / 2 + s(4) };
         round(dc, &dot, s(8), tag_color(t), None);
         line_text(dc, t, &RECT { left: r.left + s(38), right: r.right - s(36), ..r }, TEXT, if active { m.font_bold } else { m.font });
@@ -776,6 +867,7 @@ unsafe fn paint_sidebar(a: &mut App, dc: HDC, g: &Geo, rc: RECT) {
 
     // 아래: 설정과 보관 개수
     let set = RECT { left: x0, top: rc.bottom - s(76), right: x1, bottom: rc.bottom - s(76) + row_h };
+    hover_bg(m, dc, &set, &Hit::Settings);
     icon(dc, m, IC_SETTINGS, &RECT { left: set.left + s(8), right: set.left + s(30), ..set }, MUTED);
     line_text(dc, "설정", &RECT { left: set.left + s(38), ..set }, TEXT, m.font);
     m.hits.push((set, Hit::Settings));
@@ -792,13 +884,24 @@ unsafe fn caption(m: &mut Manager, dc: HDC, label: &str, x0: i32, y: &mut i32, x
     line_text(dc, label, &r, MUTED, m.font_small);
     if let Some(h) = add {
         let b = RECT { left: x1 - s(28), top: r.top, right: x1 - s(4), bottom: r.bottom };
+        hover_bg(m, dc, &b, &h);
         text(dc, &IC_ADD.to_string(), &b, MUTED, m.icons_small, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
         m.hits.push((b, h));
     }
     *y += s(26);
 }
 
-unsafe fn side_bg(m: &Manager, dc: HDC, r: &RECT, active: bool) {
+/// 마우스가 올라가 있으면 옅은 바탕
+unsafe fn hover_bg(m: &Manager, dc: HDC, r: &RECT, hit: &Hit) {
+    if m.hot.as_ref() == Some(hit) {
+        round(dc, r, m.s(8), HOVER, None);
+    }
+}
+
+unsafe fn side_bg(m: &Manager, dc: HDC, r: &RECT, active: bool, hit: &Hit) {
+    if !active {
+        hover_bg(m, dc, r, hit);
+    }
     if active {
         let dpi = m.dpi;
         let s = move |v: i32| v * dpi / 96;
@@ -825,7 +928,7 @@ unsafe fn side_row(
     let s = move |v: i32| v * dpi / 96;
     let r = RECT { left: x0, top: *y, right: x1, bottom: *y + row_h - s(2) };
     let active = m.side == *side;
-    side_bg(m, dc, &r, active);
+    side_bg(m, dc, &r, active, &Hit::Side(side.clone()));
     icon(dc, m, ic, &RECT { left: r.left + s(8), right: r.left + s(30), ..r }, ic_color.unwrap_or(if active { TEXT } else { MUTED }));
     line_text(dc, label, &RECT { left: r.left + s(38), right: r.right - s(40), ..r }, TEXT, if active { m.font_bold } else { m.font });
     if let Some(n) = count {
@@ -846,15 +949,11 @@ unsafe fn paint_header(a: &mut App, dc: HDC, g: &Geo, rc: RECT) {
     if !focused {
         text(dc, "Ctrl+F", &RECT { right: sb.right - s(14), ..sb }, MUTED, m.font_small, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
     }
-    // 오른쪽: 설정, 더 보기(테두리 없는 아이콘)
-    let bw = s(38);
-    let mut x = rc.right - s(14) - bw * 2;
-    for (ic, hit) in [(IC_SETTINGS, Hit::HeaderSettings), (IC_MORE, Hit::HeaderMore)] {
-        let r = RECT { left: x, top: sb.top, right: x + bw, bottom: sb.bottom };
-        icon(dc, m, ic, &r, MUTED);
-        m.hits.push((r, hit));
-        x += bw;
-    }
+    // 오른쪽: 더 보기(테두리 없는 아이콘)
+    let r = RECT { left: rc.right - s(16) - s(38), top: sb.top, right: rc.right - s(16), bottom: sb.bottom };
+    hover_bg(m, dc, &r, &Hit::HeaderMore);
+    icon(dc, m, IC_MORE, &r, MUTED);
+    m.hits.push((r, Hit::HeaderMore));
 }
 
 unsafe fn paint_center(a: &mut App, dc: HDC, g: &Geo) {
@@ -869,7 +968,8 @@ unsafe fn paint_center(a: &mut App, dc: HDC, g: &Geo) {
         let w = text_w(dc, label, m.font_bold) + s(24);
         let r = RECT { left: x, top: c.top, right: x + w, bottom: c.top + tab_h };
         let active = m.tab == tab;
-        text(dc, label, &r, if active { TEXT } else { MUTED }, if active { m.font_bold } else { m.font }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        let hot = m.hot == Some(Hit::Tab(tab));
+        text(dc, label, &r, if active || hot { TEXT } else { MUTED }, if active { m.font_bold } else { m.font }, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
         if active {
             fill(dc, &RECT { left: r.left + s(8), top: r.bottom - s(2), right: r.right - s(8), bottom: r.bottom }, ACCENT);
         }
@@ -883,7 +983,13 @@ unsafe fn paint_center(a: &mut App, dc: HDC, g: &Geo) {
     };
     let w = text_w(dc, &label, m.font_small) + s(30);
     let r = RECT { left: c.right - w, top: c.top, right: c.right, bottom: c.top + tab_h };
-    line_text(dc, &label, &RECT { right: r.right - s(18), ..r }, if m.app_filter.is_some() { ACCENT_TEXT } else { MUTED }, m.font_small);
+    line_text(dc, &label, &RECT { right: r.right - s(18), ..r }, if m.app_filter.is_some() {
+        ACCENT_TEXT
+    } else if m.hot == Some(Hit::AppFilter) {
+        TEXT
+    } else {
+        MUTED
+    }, m.font_small);
     text(dc, &IC_DOWN.to_string(), &RECT { left: r.right - s(16), ..r }, MUTED, m.icons_small, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     m.hits.push((r, Hit::AppFilter));
     let count = format!("{}개", m.rows.len());
@@ -891,7 +997,15 @@ unsafe fn paint_center(a: &mut App, dc: HDC, g: &Geo) {
     text(dc, &count, &RECT { left: r.left - cw - s(16), right: r.left - s(12), ..r }, MUTED, m.font_small, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
     fill(dc, &RECT { left: c.left, top: c.top + tab_h, right: c.right, bottom: c.top + tab_h + 1 }, LINE);
     if m.rows.is_empty() {
-        let msg = if !m.query.is_empty() { "검색 결과가 없습니다" } else { "아직 항목이 없습니다\n아무 글이나 복사(Ctrl+C)해 보세요" };
+        let msg = match (&m.side, m.tab) {
+            _ if !m.query.is_empty() => "검색 결과가 없습니다\n\nEsc 를 누르면 검색어를 지웁니다",
+            _ if m.app_filter.is_some() => "이 프로그램에서 복사한 항목이 없습니다\n\n오른쪽 위에서 다른 프로그램을 고르세요",
+            (_, Tab::Templates) => "템플릿이 없습니다\n\n기록에서 항목을 오른쪽 클릭하고 '템플릿으로 저장'을 누르세요",
+            (_, Tab::Pinned) => "고정한 항목이 없습니다\n\n기록에서 Ctrl+P 를 누르면 고정됩니다",
+            (Side::Favorites, _) => "즐겨찾기한 항목이 없습니다\n\n목록 오른쪽 끝의 별을 누르면 추가됩니다",
+            (Side::All, _) => "아직 항목이 없습니다\n\n아무 글이나 복사(Ctrl+C)해 보세요",
+            _ => "이 분류에는 항목이 없습니다",
+        };
         let r = RECT { top: g.list_panel.top + s(60), ..g.list_panel };
         text(dc, msg, &r, MUTED, m.font, DT_CENTER);
     }
@@ -929,7 +1043,8 @@ unsafe fn paint_right(a: &mut App, dc: HDC, g: &Geo) {
         let mut x = head.right - s(96);
         for (ic, hit) in [(IC_OPEN, Hit::PvOpen), (IC_COPY, Hit::PvCopy), (IC_SAVE, Hit::PvSave)] {
             let b = RECT { left: x, top: head.top, right: x + s(30), bottom: head.bottom };
-            icon(dc, &a.manager, ic, &b, MUTED);
+            hover_bg(&a.manager, dc, &b, &hit);
+            icon(dc, &a.manager, ic, &b, if a.manager.hot.as_ref() == Some(&hit) { TEXT } else { MUTED });
             a.manager.hits.push((b, hit));
             x += s(32);
         }
@@ -938,39 +1053,16 @@ unsafe fn paint_right(a: &mut App, dc: HDC, g: &Geo) {
     match (&item, cur) {
         (Some(i), _) => match &i.content {
             ClipContent::Image { file, .. } => {
-                let id = i.id;
-                if a.manager.preview_dib.as_ref().map(|p| p.0) != Some(id) {
+                let area = (body.right - body.left, body.bottom - body.top);
+                if !a.manager.preview.as_ref().is_some_and(|p| p.id == i.id && p.area == area) {
+                    drop_preview(&mut a.manager);
                     let data = std::fs::read(storage::image_path(&a.data_dir, file)).ok();
-                    let dib = data.as_deref().and_then(bmp::bmp_to_dib).map(|d| d.to_vec());
-                    a.manager.preview_dib = dib.map(|d| (id, d));
+                    let made = data.as_deref().and_then(bmp::bmp_to_dib).and_then(|d| scaled_bitmap(d, area.0, area.1));
+                    a.manager.preview = made.map(|(bmp, w, h)| Preview { id: i.id, area, bmp, size: (w, h) });
                 }
-                if let Some((_, dib)) = &a.manager.preview_dib {
-                    if let Some((bw, bh)) = bmp::dib_size(dib) {
-                        let (aw, ah) = ((body.right - body.left) as f64, (body.bottom - body.top) as f64);
-                        let sc = (aw / bw as f64).min(ah / bh as f64).min(1.0);
-                        let (w, h) = ((bw as f64 * sc) as i32, (bh as f64 * sc) as i32);
-                        let x = body.left + ((aw as i32 - w) / 2);
-                        let y = body.top + ((ah as i32 - h) / 2);
-                        if let Some(off) = bmp::pixel_offset(dib) {
-                            SetStretchBltMode(dc, HALFTONE);
-                            SetBrushOrgEx(dc, 0, 0, null_mut());
-                            StretchDIBits(
-                                dc,
-                                x,
-                                y,
-                                w,
-                                h,
-                                0,
-                                0,
-                                bw as i32,
-                                bh as i32,
-                                dib.as_ptr().add(off as usize) as *const _,
-                                dib.as_ptr() as *const BITMAPINFO,
-                                DIB_RGB_COLORS,
-                                SRCCOPY,
-                            );
-                        }
-                    }
+                match &a.manager.preview {
+                    Some(p) => blit(dc, p.bmp, body.left + (area.0 - p.size.0) / 2, body.top + (area.1 - p.size.1) / 2, p.size.0, p.size.1),
+                    None => text(dc, "이미지를 읽지 못했습니다", &body, MUTED, a.manager.font_small, DT_CENTER),
                 }
             }
             ClipContent::Files { paths } => {
@@ -1008,10 +1100,14 @@ unsafe fn paint_right(a: &mut App, dc: HDC, g: &Geo) {
     let rows: [(&str, String); 4] = [
         ("프로그램", i.source_app.as_deref().map(app_display_name).unwrap_or("알 수 없음").to_string()),
         ("복사한 때", {
-            // 초는 빼고 "2026-12-01 (화) 05:31 · 방금"
+            // 초는 빼고 "12-01 (화) 05:31 · 방금"
             let full = format_datetime(i.created, offset);
             let short = full.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or(full);
-            format!("{} · {}", short, relative_time(now, i.created))
+            // 올해면 연도도 빼서 좁은 칸에서도 잘리지 않게
+            let this_year = format!("{}-", util::local_time().year);
+            let short = short.strip_prefix(&this_year).map(str::to_string).unwrap_or(short);
+            let long = format!("{} · {}", short, relative_time(now, i.created));
+            if text_w(dc, &long, m.font_small) <= dt.right - dt.left - s(16 + 72 + 14) { long } else { short }
         }),
         ("크기", size),
         ("사용", format!("{}번", i.use_count)),
@@ -1055,8 +1151,14 @@ unsafe fn paint_bottom(a: &mut App, dc: HDC, g: &Geo) {
     let b = g.bottom;
     let n = m.checks.len();
     // 왼쪽: 지금 상태를 한 줄로
-    let (msg, col) = if n > 0 {
-        (format!("{}개 체크함 · 체크한 순서대로 붙여넣습니다 · Esc 해제", n), ACCENT_TEXT)
+    let (msg, col) = if let Some(s) = &m.status {
+        (s.clone(), ACCENT_TEXT)
+    } else if let Some(h) = m.hot.as_ref().and_then(hint_for) {
+        (h.to_string(), MUTED)
+    } else if n > 1 {
+        (format!("{}개 체크 · 체크한 순서대로 붙여넣기 · Esc 해제", n), ACCENT_TEXT)
+    } else if n == 1 {
+        ("1개 체크 · Enter 붙여넣기 · Esc 해제".to_string(), ACCENT_TEXT)
     } else {
         ("Enter 붙여넣기 · Space 체크 · Ctrl+F 검색".to_string(), MUTED)
     };
@@ -1088,10 +1190,13 @@ unsafe fn paint_bottom(a: &mut App, dc: HDC, g: &Geo) {
         } else {
             TEXT
         };
+        let hot = m.hot == Some(Hit::Tool(tool));
         if primary {
-            round(dc, &r, s(8), ACCENT, None);
+            round(dc, &r, s(8), if hot { ACCENT_HOT } else { ACCENT }, None);
         } else if tool == Tool::Copy {
-            round(dc, &r, s(8), PANEL2, None);
+            round(dc, &r, s(8), if hot { SEL } else { PANEL2 }, None);
+        } else {
+            hover_bg(m, dc, &r, &Hit::Tool(tool));
         }
         if label.is_empty() {
             icon(dc, m, ic, &r, MUTED);
@@ -1117,10 +1222,14 @@ unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
     let dpi = a.manager.dpi;
     let s = move |v: i32| v * dpi / 96;
     let selected = dis.itemState & ODS_SELECTED != 0;
+    let hot = a.manager.hot_row == Some(idx);
     let checked = matches!(row, RowRef::Clip(id) if a.manager.checks.contains(&id));
     if selected {
         round(dc, &RECT { left: rc.left, top: rc.top + s(1), right: rc.right, bottom: rc.bottom - s(1) }, s(8), SEL, None);
+    } else if hot {
+        round(dc, &RECT { left: rc.left, top: rc.top + s(1), right: rc.right, bottom: rc.bottom - s(1) }, s(8), HOVER, None);
     }
+    let row_bg = if selected { SEL } else if hot { HOVER } else { BG };
     let cy = (rc.top + rc.bottom) / 2;
     // 체크 상자: 체크했거나 고른 줄에서만 진하게, 나머지는 옅은 테두리만
     if let RowRef::Clip(id) = row {
@@ -1134,13 +1243,24 @@ unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
                 text(dc, &IC_CHECK.to_string(), &cb, TEXT, a.manager.icons_small, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
             }
         } else {
-            round(dc, &cb, s(5), if selected { SEL } else { BG }, Some(if selected { MUTED } else { LINE }));
+            round(dc, &cb, s(5), row_bg, Some(if selected || hot { MUTED } else { LINE }));
         }
     }
     let w = rc.right - rc.left;
     let star_x = rc.right - s(32);
     let narrow = w < s(460);
-    let meta_w = if narrow { s(64) } else { s(190) };
+    // 오른쪽 정보는 필요한 만큼만 차지하고, 나머지는 제목에 씁니다.
+    let meta = match row {
+        RowRef::Template(i) => a.config.templates.get(i).and_then(|t| t.group.clone()).unwrap_or_default(),
+        RowRef::Clip(id) => a.history.get(id).map_or(String::new(), |item| {
+            let when = relative_time(util::now_unix(), item.last_used);
+            match (&item.source_app, narrow) {
+                (Some(app), false) => format!("{}  ·  {}", app_display_name(app), when),
+                _ => when,
+            }
+        }),
+    };
+    let meta_w = (text_w(dc, &meta, a.manager.font_small) + s(2)).min(if narrow { s(80) } else { s(200) });
     let meta_r = RECT { left: star_x - s(26) - meta_w, top: rc.top, right: star_x - s(26), bottom: rc.bottom };
     let thumb_box = RECT { left: rc.left + s(36), top: rc.top + s(3), right: rc.left + s(80), bottom: rc.bottom - s(3) };
     let title_r = RECT { left: thumb_box.right + s(10), top: rc.top, right: meta_r.left - s(12), bottom: rc.bottom };
@@ -1150,28 +1270,27 @@ unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
             let Some(t) = a.config.templates.get(i) else { return };
             icon(dc, &a.manager, IC_TEMPLATE, &thumb_box, ACCENT_TEXT);
             line_text(dc, &t.name, &title_r, TEXT, a.manager.font);
-            if let Some(gp) = &t.group {
-                text(dc, gp, &meta_r, MUTED, a.manager.font_small, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS);
-            }
+            text(dc, &meta, &meta_r, MUTED, a.manager.font_small, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS);
         }
         RowRef::Clip(id) => {
-            let Some(item) = a.history.get(id).cloned() else { return };
-            let is_image = matches!(item.content, ClipContent::Image { .. });
+            let is_image = matches!(a.history.get(id).map(|i| &i.content), Some(ClipContent::Image { .. }));
             let thumb = if is_image { thumbnail(a, id, thumb_box.right - thumb_box.left, thumb_box.bottom - thumb_box.top) } else { None };
+            let Some(item) = a.history.get(id) else { return };
             let m = &a.manager;
+            let cat = m.cats.get(&id).copied().unwrap_or(Category::Text);
             if let Some((b, tw, th)) = thumb {
                 let x = thumb_box.left + (thumb_box.right - thumb_box.left - tw) / 2;
                 let y = thumb_box.top + (thumb_box.bottom - thumb_box.top - th) / 2;
                 blit(dc, b, x, y, tw, th);
             } else {
-                let col = match item.category() {
+                let col = match cat {
                     Category::Files => STAR,
                     Category::Link => ACCENT_TEXT,
                     Category::Html => rgb(251, 146, 60),
                     Category::Code => rgb(167, 139, 250),
                     _ => MUTED,
                 };
-                icon(dc, m, item_icon(&item), &thumb_box, col);
+                icon(dc, m, item_icon(item, cat), &thumb_box, col);
             }
             let title = match &item.content {
                 ClipContent::Image { width, height, .. } => format!("이미지 {}×{}", width, height),
@@ -1179,15 +1298,13 @@ unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
                     let p = &paths[0];
                     p.rsplit(['\\', '/']).next().unwrap_or(p).to_string()
                 }
-                ClipContent::Files { paths } => format!("파일 {}개", paths.len()),
+                ClipContent::Files { paths } => {
+                    let p = paths.first().map(String::as_str).unwrap_or_default();
+                    format!("{} 외 {}개", p.rsplit(['\\', '/']).next().unwrap_or(p), paths.len().saturating_sub(1))
+                }
                 _ => item.preview(300),
             };
             line_text(dc, &title, &title_r, TEXT, m.font);
-            let when = relative_time(util::now_unix(), item.last_used);
-            let meta = match (&item.source_app, narrow) {
-                (Some(app), false) => format!("{}  ·  {}", app_display_name(app), when),
-                _ => when,
-            };
             text(dc, &meta, &meta_r, MUTED, m.font_small, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS);
             if item.pinned {
                 let pr = RECT { left: star_x - s(24), top: rc.top, right: star_x - s(2), bottom: rc.bottom };
@@ -1196,7 +1313,7 @@ unsafe fn draw_row(a: &mut App, dis: &DRAWITEMSTRUCT) {
             let sr = RECT { left: star_x, top: rc.top, right: rc.right - s(6), bottom: rc.bottom };
             if item.favorite {
                 icon(dc, m, IC_STAR_FILL, &sr, STAR);
-            } else if selected {
+            } else if selected || hot {
                 icon(dc, m, IC_STAR, &sr, MUTED);
             }
         }
@@ -1222,11 +1339,9 @@ fn toggle_check(a: &mut App, id: u64) {
 /// 클립보드에 넣기(여러 개면 체크한 순서대로 이어 붙임)
 fn copy_targets(a: &mut App, ids: &[u64]) -> bool {
     if ids.len() > 1 && a.has_image(ids) {
-        a.balloon(
+        a.notify(
             "이미지는 여러 장을 한 번에 복사할 수 없습니다",
-            "붙여넣기 버튼(Enter)을 쓰면 체크한 순서대로 하나씩 붙여넣습니다.",
-            false,
-        );
+            "붙여넣기 버튼(Enter)을 쓰면 체크한 순서대로 하나씩 붙여넣습니다.");
         return false;
     }
     let ok = if ids.len() == 1 {
@@ -1259,7 +1374,7 @@ fn do_copy(a: &mut App) {
     let ids = a.manager.targets();
     if !ids.is_empty() && copy_targets(a, &ids) {
         let n = ids.len();
-        a.balloon("복사했습니다", &format!("{}개 항목을 클립보드에 넣었습니다.", n), false);
+        a.notify(&if n > 1 { format!("{}개를 합쳐서 복사했습니다", n) } else { "복사했습니다".into() }, "클립보드에 넣었습니다.");
     }
 }
 
@@ -1274,7 +1389,7 @@ fn do_paste(a: &mut App) {
     if ids.len() > 1 && a.has_image(&ids) {
         // 이미지가 섞여 있으면 체크한 순서대로 하나씩
         if !a.paste_sequence(&ids, target, false) {
-            a.balloon("붙여넣을 창을 찾지 못했습니다", "붙여넣을 창을 한 번 누른 뒤 매니저를 다시 열어 주세요.", false);
+            a.notify("붙여넣을 창을 찾지 못했습니다", "붙여넣을 창을 한 번 누른 뒤 매니저를 다시 열어 주세요.");
         }
         return;
     }
@@ -1282,7 +1397,7 @@ fn do_paste(a: &mut App) {
         return;
     }
     if target.is_null() || unsafe { IsWindow(target) } == 0 {
-        a.balloon("클립보드에 넣었습니다", "붙여넣을 창을 찾지 못했습니다. 원하는 곳에서 Ctrl+V 를 누르세요.", false);
+        a.notify("붙여넣을 창이 없어 복사만 했습니다", "붙여넣을 창을 찾지 못했습니다. 원하는 곳에서 Ctrl+V 를 누르세요.");
         return;
     }
     a.paste_to(target, None);
@@ -1315,10 +1430,50 @@ fn do_delete(a: &mut App) {
         }
     }
     a.manager.checks.clear();
-    for id in ids {
-        a.delete_clip(id);
-    }
+    let at = a.manager.selected_index().unwrap_or(0);
+    let n = a.delete_clips(&ids);
     refresh(a);
+    // 지운 자리의 다음 항목을 이어서 고릅니다.
+    if ids.len() == 1 && !a.manager.rows.is_empty() {
+        unsafe { SendMessageW(a.manager.list, LB_SETCURSEL, at.min(a.manager.rows.len() - 1), 0) };
+    }
+    flash(a, &format!("{}개 지움 · Ctrl+Z 되돌리기", n));
+}
+
+fn do_undo(a: &mut App) {
+    let n = a.undo_delete();
+    flash(a, &if n > 0 { format!("{}개를 되돌렸습니다", n) } else { "되돌릴 항목이 없습니다".to_string() });
+}
+
+fn toggle_pin_current(a: &mut App) {
+    if let Some(RowRef::Clip(id)) = a.manager.current() {
+        a.toggle_pin(id);
+        let on = a.history.get(id).is_some_and(|i| i.pinned);
+        flash(a, if on { "고정했습니다" } else { "고정을 풀었습니다" });
+    }
+}
+
+/// 그림만 있는 단추 위에 마우스를 올렸을 때의 설명
+fn hint_for(h: &Hit) -> Option<&'static str> {
+    Some(match h {
+        Hit::PvOpen => "열기 (이미지·링크·파일 위치)",
+        Hit::PvCopy => "이 항목을 클립보드에 복사",
+        Hit::PvSave => "파일로 저장",
+        Hit::HeaderMore => "백업, 업데이트, 자동 실행",
+        Hit::AddTag | Hit::DetailAddTag => "고른 항목에 태그 붙이기",
+        Hit::DetailTag(_) => "누르면 이 태그를 뗍니다",
+        Hit::Tool(Tool::More) => "고정, 서식 없이 붙여넣기, 글자 추출",
+        Hit::Tool(Tool::Favorite) => "즐겨찾기 (Ctrl+D)",
+        Hit::Tool(Tool::Tag) => "태그 (Ctrl+T)",
+        Hit::Tool(Tool::Delete) => "삭제 (Del) · Ctrl+Z 로 되돌리기",
+        _ => return None,
+    })
+}
+
+fn drop_preview(m: &mut Manager) {
+    if let Some(p) = m.preview.take() {
+        unsafe { DeleteObject(p.bmp as HGDIOBJ) };
+    }
 }
 
 unsafe fn menu_at(a: &App, items: &[(usize, String, bool, bool)], pt: Option<POINT>) -> usize {
@@ -1424,7 +1579,8 @@ fn app_filter_menu(a: &mut App) {
     refresh(a);
 }
 
-fn more_menu(a: &mut App) {
+/// 더 보기 메뉴. `full` 이면(오른쪽 클릭) 아래 단추에 있는 동작도 함께 보여 줍니다.
+fn more_menu(a: &mut App, full: bool) {
     let cur = a.manager.current();
     let item = match cur {
         Some(RowRef::Clip(id)) => a.history.get(id).cloned(),
@@ -1433,8 +1589,20 @@ fn more_menu(a: &mut App) {
     let is_image = matches!(item.as_ref().map(|i| &i.content), Some(ClipContent::Image { .. }));
     let pinned = item.as_ref().is_some_and(|i| i.pinned);
     let n = a.manager.checks.len();
-    let items = vec![
-        (1, if pinned { "고정 해제".to_string() } else { "고정".to_string() }, false, item.is_some()),
+    let mut items: Vec<(usize, String, bool, bool)> = Vec::new();
+    if full {
+        let any = n > 0 || cur.is_some();
+        let fav = item.as_ref().is_some_and(|i| i.favorite);
+        items.extend([
+            (11, if n > 1 { format!("체크한 {}개 붙여넣기\tEnter", n) } else { "붙여넣기\tEnter".into() }, false, any),
+            (12, "복사\tCtrl+C".into(), false, any),
+            (0, String::new(), false, true),
+            (13, if fav { "즐겨찾기 해제\tCtrl+D".into() } else { "즐겨찾기\tCtrl+D".to_string() }, false, item.is_some()),
+            (14, "태그…\tCtrl+T".into(), false, item.is_some()),
+        ]);
+    }
+    items.extend([
+        (1, if pinned { "고정 해제\tCtrl+P".to_string() } else { "고정\tCtrl+P".to_string() }, false, item.is_some()),
         (2, "서식 없이 붙여넣기".into(), false, item.is_some()),
         (3, "이미지에서 글자 추출 (OCR)".into(), false, is_image),
         (4, "템플릿으로 저장".into(), false, item.as_ref().is_some_and(|i| i.content.as_plain_text().is_some())),
@@ -1442,16 +1610,22 @@ fn more_menu(a: &mut App) {
         (5, "보이는 항목 모두 체크".into(), false, !a.manager.rows.is_empty()),
         (6, format!("체크 해제 ({}개)", n), false, n > 0),
         (0, String::new(), false, true),
-        (7, "설정…".into(), false, true),
-        (8, "데이터 폴더 열기".into(), false, true),
-    ];
+    ]);
+    if full {
+        items.push((15, "삭제\tDel".into(), false, item.is_some() || n > 0));
+    } else {
+        items.push((16, "지운 항목 되돌리기\tCtrl+Z".into(), false, !a.last_deleted.is_empty()));
+    }
     let cmd = unsafe { menu_at(a, &items, None) };
     let id = item.as_ref().map(|i| i.id);
     match (cmd, id) {
-        (1, Some(id)) => {
-            a.toggle_pin(id);
-            refresh(a);
-        }
+        (1, Some(_)) => toggle_pin_current(a),
+        (11, _) => do_paste(a),
+        (12, _) => do_copy(a),
+        (13, _) => do_favorite(a),
+        (14, _) => tag_menu(a),
+        (15, _) => do_delete(a),
+        (16, _) => do_undo(a),
         (2, Some(_)) => {
             let ids = a.manager.targets();
             if ids.len() == 1 && a.write_item(ids[0], true) {
@@ -1468,8 +1642,6 @@ fn more_menu(a: &mut App) {
             a.manager.checks.clear();
             refresh(a);
         }
-        (7, _) => super::settings::open(a),
-        (8, _) => util::shell_open(&a.data_dir.display().to_string(), None),
         _ => {}
     }
 }
@@ -1496,7 +1668,7 @@ fn header_more_menu(a: &mut App) {
         6 => {
             let want = !util::autostart_enabled();
             if util::set_autostart(want) {
-                a.balloon(if want { "자동 실행을 켰습니다" } else { "자동 실행을 껐습니다" }, "트레이 메뉴와 설정 창에서도 바꿀 수 있습니다.", false);
+                a.notify(if want { "자동 실행을 켰습니다" } else { "자동 실행을 껐습니다" }, "트레이 메뉴와 설정 창에서도 바꿀 수 있습니다.");
             } else {
                 a.balloon("자동 실행 설정을 바꾸지 못했습니다", "레지스트리에 쓸 수 없습니다.", true);
             }
@@ -1522,7 +1694,7 @@ fn preview_open(a: &mut App) {
                 let url = if t.to_ascii_lowercase().starts_with("www.") { format!("https://{}", t) } else { t.to_string() };
                 util::shell_open(&url, None);
             } else {
-                a.balloon("열 수 있는 링크가 아닙니다", "텍스트는 복사하거나 붙여넣어 쓰세요.", false);
+                a.notify("열 수 있는 링크가 아닙니다", "텍스트는 복사하거나 붙여넣어 쓰세요.");
             }
         }
     }
@@ -1567,7 +1739,7 @@ fn preview_save(a: &mut App) {
     }
     let path = util::from_wide(&buf);
     match std::fs::write(&path, data) {
-        Ok(()) => a.balloon("저장했습니다", &path, false),
+        Ok(()) => a.notify("저장했습니다", &path),
         Err(e) => a.balloon("저장하지 못했습니다", &e.to_string(), true),
     }
 }
@@ -1584,7 +1756,7 @@ fn on_hit(a: &mut App, hit: Hit) {
         Hit::AddTag | Hit::DetailAddTag => {
             let ids = a.manager.targets();
             if ids.is_empty() {
-                a.balloon("태그를 붙일 항목을 먼저 고르세요", "목록에서 항목을 누르거나 체크한 뒤 태그를 추가하세요.", false);
+                a.notify("태그를 붙일 항목을 먼저 고르세요", "목록에서 항목을 누르거나 체크한 뒤 태그를 추가하세요.");
             } else {
                 new_tag_for(a, &ids);
             }
@@ -1599,7 +1771,7 @@ fn on_hit(a: &mut App, hit: Hit) {
                 }
             }
         }
-        Hit::Settings | Hit::HeaderSettings => super::settings::open(a),
+        Hit::Settings => super::settings::open(a),
         Hit::Tab(t) => {
             a.manager.tab = t;
             refresh(a);
@@ -1612,13 +1784,13 @@ fn on_hit(a: &mut App, hit: Hit) {
             Tool::Favorite => do_favorite(a),
             Tool::Tag => tag_menu(a),
             Tool::Delete => do_delete(a),
-            Tool::More => more_menu(a),
+            Tool::More => more_menu(a, false),
         },
         Hit::PvOpen => preview_open(a),
         Hit::PvCopy => {
             if let Some(RowRef::Clip(id)) = a.manager.current() {
                 if copy_targets(a, &[id]) {
-                    a.balloon("복사했습니다", "클립보드에 넣었습니다.", false);
+                    a.notify("복사했습니다", "클립보드에 넣었습니다.");
                 }
             }
         }
@@ -1653,9 +1825,11 @@ fn handle_key(a: &mut App, vk: VIRTUAL_KEY) -> bool {
             } else if !a.manager.query.is_empty() {
                 unsafe { SetWindowTextW(a.manager.search, wide("").as_ptr()) };
             } else {
-                unsafe { ShowWindow(a.manager.hwnd, SW_HIDE) };
+                hide(a);
             }
         }
+        _ if ctrl && vk == b'Z' as u16 => do_undo(a),
+        _ if ctrl && vk == b'P' as u16 => toggle_pin_current(a),
         _ if ctrl && vk == b'F' as u16 => unsafe {
             SetFocus(a.manager.search);
             SendMessageW(a.manager.search, EM_SETSEL, 0, -1);
@@ -1732,7 +1906,6 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             let code = ((wp >> 16) & 0xFFFF) as u32;
             match (id, code) {
                 (ID_LIST, LBN_SELCHANGE) => {
-                    a.manager.preview_dib = None;
                     InvalidateRect(hwnd, null(), 0);
                 }
                 (ID_LIST, LBN_DBLCLK) => do_paste(a),
@@ -1776,7 +1949,29 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             0
         }
         WM_CLOSE => {
-            ShowWindow(hwnd, SW_HIDE);
+            hide(a);
+            0
+        }
+        WM_MOUSEMOVE => {
+            let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+            let hot = hit_at(&a.manager, pt);
+            util::track_leave(hwnd);
+            if hot != a.manager.hot {
+                a.manager.hot = hot;
+                InvalidateRect(hwnd, null(), 0);
+            }
+            0
+        }
+        util::WM_MOUSELEAVE => {
+            if a.manager.hot.take().is_some() {
+                InvalidateRect(hwnd, null(), 0);
+            }
+            0
+        }
+        WM_TIMER if wp == TIMER_STATUS => {
+            KillTimer(hwnd, TIMER_STATUS);
+            a.manager.status = None;
+            InvalidateRect(hwnd, null(), 0);
             0
         }
         WM_TIMER if wp == TIMER_SHOT => {
@@ -1800,6 +1995,31 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             if let Ok(path) = std::env::var("CLIPSTASH_POPUP_SHOT") {
                 take_shot(a.popup.hwnd, &path);
             }
+            if std::env::var("CLIPSTASH_SETTINGS_SHOT").is_err() {
+                PostQuitMessage(0);
+                return 0;
+            }
+            // 이미지까지 모두 지웠다가 되돌리면 그대로여야 합니다.
+            let ids: Vec<u64> = a.history.items.iter().map(|i| i.id).collect();
+            let before = a.history.items.clone();
+            let removed = a.delete_clips(&ids);
+            let undone = a.undo_delete();
+            let images_ok = a.history.items.iter().all(|i| match &i.content {
+                ClipContent::Image { file, .. } => storage::image_path(&a.data_dir, file).exists(),
+                _ => true,
+            });
+            log_check("지우고 되돌리기", removed == ids.len() && undone == removed && a.history.items == before && images_ok);
+            super::settings::open(a);
+            super::settings::press_test_keys();
+            SetTimer(hwnd, TIMER_SHOT_SETTINGS, 1500, None);
+            0
+        }
+        WM_TIMER if wp == TIMER_SHOT_SETTINGS => {
+            KillTimer(hwnd, TIMER_SHOT_SETTINGS);
+            log_check("키를 눌러 단축키 지정", super::settings::test_keys_ok());
+            if let Ok(path) = std::env::var("CLIPSTASH_SETTINGS_SHOT") {
+                take_shot(super::settings::dialog_hwnd(), &path);
+            }
             PostQuitMessage(0);
             0
         }
@@ -1816,9 +2036,27 @@ fn clear_thumbs(m: &mut Manager) {
 unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_KEYDOWN => {
+            if wp as VIRTUAL_KEY == VK_APPS {
+                more_menu(app(), true);
+                return 0;
+            }
             if handle_key(app(), wp as VIRTUAL_KEY) {
                 return 0;
             }
+        }
+        WM_MOUSEMOVE => util::update_hot_row(hwnd, &mut app().manager.hot_row, Some(lp)),
+        util::WM_MOUSELEAVE => util::update_hot_row(hwnd, &mut app().manager.hot_row, None),
+        // 오른쪽 클릭: 그 줄을 고르고 메뉴
+        WM_RBUTTONUP => {
+            let r = SendMessageW(hwnd, LB_ITEMFROMPOINT, 0, lp);
+            if (r >> 16) & 0xFFFF == 0 {
+                let a = app();
+                SendMessageW(hwnd, LB_SETCURSEL, (r & 0xFFFF) as usize, 0);
+                InvalidateRect(a.manager.hwnd, null(), 0);
+                UpdateWindow(a.manager.hwnd);
+                more_menu(a, true);
+            }
+            return 0;
         }
         WM_CHAR => return 0,
         WM_GETDLGCODE => return DLGC_WANTALLKEYS as LRESULT,
@@ -1832,7 +2070,7 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 GetClientRect(hwnd, &mut rc);
                 if let Some(RowRef::Clip(id)) = a.manager.rows.get(idx).copied() {
                     let dpi = a.manager.dpi;
-    let s = move |v: i32| v * dpi / 96;
+                    let s = move |v: i32| v * dpi / 96;
                     if x < s(34) {
                         SendMessageW(hwnd, LB_SETCURSEL, idx, 0);
                         toggle_check(a, id);
@@ -1875,7 +2113,14 @@ unsafe extern "system" fn search_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_KEYDOWN => {
             let a = app();
             match wp as VIRTUAL_KEY {
-                VK_DOWN | VK_RETURN => {
+                // 검색하고 바로 Enter = 맨 위(고른) 항목 붙여넣기
+                VK_RETURN => {
+                    if !a.manager.rows.is_empty() {
+                        do_paste(a);
+                    }
+                    return 0;
+                }
+                VK_DOWN => {
                     SetFocus(a.manager.list);
                     return 0;
                 }
@@ -1996,6 +2241,7 @@ unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 
 const TIMER_SHOT: usize = 0x5B01;
 const TIMER_SHOT_POPUP: usize = 0x5B02;
+const TIMER_SHOT_SETTINGS: usize = 0x5B03;
 static SHOT_PATH: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// 환경 변수 CLIPSTASH_MANAGER_SHOT=결과.bmp 이면 예시 기록으로 창을 띄우고 찍은 뒤 끝냅니다.
@@ -2055,6 +2301,15 @@ pub fn screenshot_test(a: &mut App) -> bool {
         SetTimer(a.manager.hwnd, TIMER_SHOT, 2000, None);
     }
     true
+}
+
+/// 화면 점검 중 확인한 것을 CLIPSTASH_CHECK_LOG 파일에 한 줄씩 남깁니다(CI 가 "실패" 를 찾음).
+fn log_check(name: &str, ok: bool) {
+    use std::io::Write;
+    let Ok(path) = std::env::var("CLIPSTASH_CHECK_LOG") else { return };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{}: {}", name, if ok { "OK" } else { "실패" });
+    }
 }
 
 unsafe fn take_shot(hwnd: HWND, path: &str) {

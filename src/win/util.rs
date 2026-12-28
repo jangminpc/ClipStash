@@ -9,8 +9,11 @@ use clipstash::template::LocalTime;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows_sys::Win32::System::Registry::*;
-use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+use windows_sys::Win32::System::SystemInformation::{GetLocalTime, OSVERSIONINFOW};
 use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -280,4 +283,69 @@ pub fn set_autostart(enable: bool) -> bool {
         r
     };
     r == ERROR_SUCCESS
+}
+
+/// 오른쪽 클릭 메뉴 등을 어둡게/밝게(Windows 10 1903 이상). 이전 Windows 에서는 아무 일도 하지 않습니다.
+pub fn set_dark_menus(dark: bool) {
+    unsafe {
+        let ntdll = GetModuleHandleW(wide("ntdll.dll").as_ptr());
+        let Some(f) = GetProcAddress(ntdll, c"RtlGetVersion".as_ptr() as *const u8) else { return };
+        let rtl_get_version: unsafe extern "system" fn(*mut OSVERSIONINFOW) -> i32 = std::mem::transmute(f);
+        let mut v: OSVERSIONINFOW = std::mem::zeroed();
+        v.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOW>() as u32;
+        if rtl_get_version(&mut v) != 0 || v.dwBuildNumber < 18362 {
+            return;
+        }
+        let ux = LoadLibraryExW(wide("uxtheme.dll").as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if ux.is_null() {
+            return;
+        }
+        // 이름 없이 번호로만 있는 함수: 135 = SetPreferredAppMode, 136 = FlushMenuThemes
+        if let Some(f) = GetProcAddress(ux, 135 as *const u8) {
+            let set_mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+            set_mode(if dark { 2 } else { 3 }); // 2 = 항상 어둡게, 3 = 항상 밝게
+        }
+        if let Some(f) = GetProcAddress(ux, 136 as *const u8) {
+            let flush: unsafe extern "system" fn() = std::mem::transmute(f);
+            flush();
+        }
+    }
+}
+
+// ── 마우스가 올라간 줄 표시 ─────────────────────────────────────
+
+pub const WM_MOUSELEAVE: u32 = 0x02A3;
+
+/// 마우스가 창을 벗어나면 `WM_MOUSELEAVE` 를 받도록 합니다.
+pub fn track_leave(hwnd: HWND) {
+    let mut t = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    unsafe { TrackMouseEvent(&mut t) };
+}
+
+/// 목록에서 마우스 아래 줄이 바뀌었으면 그 줄들만 다시 그립니다. `lp` 가 None 이면 벗어난 것.
+pub fn update_hot_row(list: HWND, hot: &mut Option<usize>, lp: Option<LPARAM>) {
+    let now = lp.and_then(|lp| {
+        let r = unsafe { SendMessageW(list, LB_ITEMFROMPOINT, 0, lp) };
+        ((r >> 16) & 0xFFFF == 0).then_some((r & 0xFFFF) as usize)
+    });
+    if lp.is_some() {
+        track_leave(list);
+    }
+    if now == *hot {
+        return;
+    }
+    for i in [*hot, now].into_iter().flatten() {
+        unsafe {
+            let mut r: RECT = std::mem::zeroed();
+            if SendMessageW(list, LB_GETITEMRECT, i, &mut r as *mut RECT as LPARAM) != LB_ERR as isize {
+                InvalidateRect(list, &r, 0);
+            }
+        }
+    }
+    *hot = now;
 }

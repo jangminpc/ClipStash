@@ -81,6 +81,29 @@ pub fn parse(s: &str) -> Result<Hotkey, String> {
     Ok(Hotkey { modifiers, vk })
 }
 
+/// 누른 키를 "Ctrl+Shift+V" 같은 글자로 바꿉니다. 단축키로 쓸 수 없는 조합이면 None.
+pub fn format(modifiers: u32, vk: u32) -> Option<String> {
+    let key = match vk {
+        0x30..=0x39 | 0x41..=0x5A => (vk as u8 as char).to_string(),
+        0x70..=0x87 => format!("F{}", vk - 0x70 + 1),
+        _ => [
+            "Space", "Insert", "Delete", "Home", "End", "PageUp", "PageDown", "Left", "Up", "Right", "Down", "`", "-", "=", ",",
+            ".", "/", ";", "'", "[", "]", "\\",
+        ]
+        .into_iter()
+        .find(|n| key_code(n) == Some(vk))?
+        .to_string(),
+    };
+    let mut s = String::new();
+    for (bit, name) in [(MOD_CONTROL, "Ctrl+"), (MOD_ALT, "Alt+"), (MOD_SHIFT, "Shift+"), (MOD_WIN, "Win+")] {
+        if modifiers & bit != 0 {
+            s.push_str(name);
+        }
+    }
+    s.push_str(&key);
+    parse(&s).ok().map(|_| s)
+}
+
 /// "같은 키를 빠르게 두 번" 감지기. 시간은 밀리초(Windows 메시지 시각, 약 49일마다 한 바퀴 돎).
 #[derive(Debug, Default, Clone)]
 pub struct DoubleTap {
@@ -126,6 +149,20 @@ mod tests {
         assert_eq!(parse("alt + c"), Ok(Hotkey { modifiers: MOD_ALT, vk: 'C' as u32 }));
         assert_eq!(parse("Win+`").unwrap().vk, 0xC0);
         assert_eq!(parse("F9"), Ok(Hotkey { modifiers: 0, vk: 0x78 }));
+    }
+
+    #[test]
+    fn formats_pressed_keys() {
+        assert_eq!(format(MOD_ALT, 'C' as u32).as_deref(), Some("Alt+C"));
+        assert_eq!(format(MOD_CONTROL | MOD_SHIFT, 0xC0).as_deref(), Some("Ctrl+Shift+`"));
+        assert_eq!(format(0, 0x78).as_deref(), Some("F9"));
+        assert_eq!(format(0, 'C' as u32), None); // 보조 키 없이 글자만
+        assert_eq!(format(MOD_CONTROL, 0x11), None); // 보조 키만
+        for vk in 0..=0xFF {
+            if let Some(s) = format(MOD_CONTROL | MOD_ALT, vk) {
+                assert_eq!(parse(&s), Ok(Hotkey { modifiers: MOD_CONTROL | MOD_ALT, vk }), "{}", s);
+            }
+        }
     }
 
     #[test]
